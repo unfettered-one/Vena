@@ -10,7 +10,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             if lay.side_w > 0.0 { side(s, mut v, lay) }
             v.col("main", ui.Box { w: .Fixed(lay.main_w), h: .Fill, style: v.style(ui.Style { bg: .Some(l.back), clip_children: true }) }) { mut v =>
                 tabs(s, mut v, lay)
-                if s.find.on { finder(s, mut v) }
+                if s.find.on { finder(s, mut v, lay) }
                 if s.at < s.docs.len() { text(s, mut v, s.docs[s.at], s.pane_in(lay)) } else { welcome(s, mut v, lay) }
                 if s.term_on { dock(s, mut v, lay) }
                 status(s, mut v)

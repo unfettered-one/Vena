@@ -8,7 +8,13 @@ const HEAD_H: f32 = 32.0
 const SIFT_H: f32 = 44.0
 const SEEK_H: f32 = 64.0
 const DOCK_BAR_H: f32 = 38.0
-const FIND_H: f32 = 80.0
+const FIND_ROW_H: f32 = 28.0
+/// Top and bottom padding of the find bar.
+const FIND_PAD_Y: f32 = 8.0
+const FIND_GAP: f32 = 6.0
+const FIND_LINE_H: f32 = 1.0
+/// Two 28pt rows, the gap between them, the padding above and below, and the bottom hairline.
+const FIND_H: f32 = 79.0
 const SIDE_LEAST: f32 = 200.0
 const SIDE_MOST: f32 = 520.0
 
@@ -46,7 +52,7 @@ fn code_id() -> ui.Id { main_id().child("code") }
 
 fn term_id() -> ui.Id { main_id().child("dock").child("term") }
 
-fn find_id() -> ui.Id { main_id().child("find").child("needle").child("text") }
+fn find_id() -> ui.Id { main_id().child("find").child("bar").child("block").child("needle").child("text") }
 
 fn seek_id() -> ui.Id { side_id().child("seek").child("text") }
 

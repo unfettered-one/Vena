@@ -68,6 +68,24 @@ test "find goes round the matches, and replacing all is one step to undo" {
     }
 }
 
+test "the find bar keeps both fields in one aligned column" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('f')
+        let find = main_id().child("find")
+        let with_ = find.child("bar").child("block").child("with").child("text")
+        let .Some(bar) = t.scene.rect_of(find) else { assert false; return }
+        let .Some(a) = t.scene.rect_of(find_id()) else { assert false; return }
+        let .Some(b) = t.scene.rect_of(with_) else { assert false; return }
+        assert bar.h == FIND_H
+        assert a.x == b.x && a.w == b.w && a.w > 200.0
+        assert a.h == FIND_ROW_H && b.h == FIND_ROW_H
+        assert b.y - a.y == FIND_ROW_H + FIND_GAP
+        assert a.y >= bar.y && b.y + b.h <= bar.y + bar.h
+    }
+}
+
 test "a file opens by part of its name" {
     provide { std.sys.MemFs } {
         let t = Stage.open()?
