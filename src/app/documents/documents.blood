@@ -32,12 +32,19 @@ pub fn App.open_folder(mut s: App, folder: str) needs { std.sys.Fs } {
     s.git_old = true
     s.branch = ""
     s.marks = Map.new()
+    s.git_files = []
+    s.git_slots = []
+    s.git_root = ""
+    s.git_message = ""
+    s.git_sel = 0
+    s.git_slide = 0.0
+    s.git_shut = []
 }
 
 /// Shows a file, and says whether it could be read.
 pub fn App.open_path(mut s: App, path: str) -> bool needs { std.sys.Fs } {
     for i in 0..s.docs.len() {
-        if s.docs[i].path == path { s.show(i); return true }
+        if s.docs[i].diff is .None && s.docs[i].path == path { s.show(i); return true }
     }
     match vena.load(path) {
         .Err(why) => {
@@ -90,6 +97,7 @@ fn App.blank(mut s: App) {
 /// Writes a file, and says whether nothing is left to save in it.
 pub fn App.save(mut s: App, i: u64) -> bool needs { std.sys.Fs } {
     if i >= s.docs.len() { return true }
+    if s.docs[i].diff is .Some(_) { return true }
     if s.docs[i].path.is_empty() {
         s.show(i)
         s.ask = .Some(.SaveAs)
@@ -124,7 +132,7 @@ pub fn App.save(mut s: App, i: u64) -> bool needs { std.sys.Fs } {
 
 /// Gives a tab a new path, which the dialog has already asked about.
 pub fn App.save_as(mut s: App, path: str) needs { std.sys.Fs } {
-    if s.at >= s.docs.len() { return }
+    if s.at >= s.docs.len() || s.docs[s.at].diff is .Some(_) { return }
     for i in 0..s.docs.len() {
         if i != s.at && s.docs[i].path == path { s.say("${vena.base(path)} is open in another tab"); return }
     }

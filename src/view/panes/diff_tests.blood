@@ -1,0 +1,154 @@
+namespace vena.app
+
+test "diff pane draws changes and switches layout and change position" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let diff = vena.Diff.of(vena.DiffSpec {
+            key: "k", title: "a.txt", old_text: "one\ntwo\n", new_text: "one\nTWO\nthree\n",
+            old_label: "Index", new_label: "Working Tree",
+        })
+        t.app.docs.push(Doc { diff: .Some(move diff), name: "a.txt (Changes)" })
+        t.app.show(t.app.docs.len() - 1)
+        t.paint()
+        t.tell(.DiffMode(.Inline))
+        let .Some(inline) = t.doc().diff else { assert false; return }
+        assert inline.layout == .Inline && inline.count(.Inline) == 4
+        t.tell(.DiffChange(.Next))
+        let .Some(after) = t.doc().diff else { assert false; return }
+        assert after.top >= 0.0
+        t.tell(.DiffKey(.PageDown))
+        t.tell(.DiffKey(.End))
+        t.tell(.DiffMode(.SideBySide))
+        let .Some(split) = t.doc().diff else { assert false; return }
+        assert split.layout == .SideBySide && split.count(.SideBySide) == 3
+        t.tell(.DiffWheel(0.0, -40.0, 0.0))
+        t.tell(.Close(t.app.docs.len() - 1))
+        assert t.app.docs.len() == 0
+    }
+}
+
+test "diff pane reverts one hunk in the working file" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let diff = vena.Diff.of(vena.DiffSpec {
+            key: "git|/work|plan.txt|work", title: "plan.txt",
+            old_text: "red\nblue\nred\n", new_text: "red\nBLUE\nred\n",
+            old_label: "Index", new_label: "Working Tree", kind: .Working,
+            root: "/work", path: "plan.txt",
+        })
+        t.app.docs.push(Doc { diff: .Some(move diff), name: "plan.txt (Changes)" })
+        t.app.show(t.app.docs.len() - 1)
+        t.paint()
+        t.tell(.DiffHunk(0))
+        assert on_disk("/work/plan.txt")? == "red\nblue\nred\n"
+        let .Some(after) = t.doc().diff else { assert false; return }
+        assert !after.has_changes() && after.hunks.len() == 0
+        t.tell(.DiffHot(true))
+        assert t.app.pointer == .ResizeEW
+        t.tell(.DiffHot(false))
+        assert t.app.pointer == .Default
+        t.tell(.SideHot(true))
+        assert t.app.pointer == .ResizeEW && t.app.side_hot
+        t.tell(.SideHot(false))
+        t.tell(.TermHot(true))
+        assert t.app.pointer == .ResizeNS && t.app.term_hot
+        t.tell(.Close(t.app.docs.len() - 1))
+    }
+}
+
+test "borders and diff divider show drag hover" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let diff = vena.Diff.of(vena.DiffSpec {
+            key: "k", title: "long.txt", old_text: "one\ntwo\n", new_text: "one\nTWO\n",
+            old_label: "Index", new_label: "Working Tree", kind: .Working, root: "/work", path: "plan.txt",
+        })
+        t.app.docs.push(Doc { diff: .Some(move diff), name: "long.txt (Changes)" })
+        t.app.show(t.app.docs.len() - 1)
+        t.paint()
+        t.event(.Move { x: 260.0, y: 200.0 })
+        assert t.app.side_hot && t.app.pointer == .ResizeEW
+        t.event(.Move { x: 500.0, y: 200.0 })
+        assert !t.app.side_hot && t.app.pointer == .Default
+        let p = t.app.pane()
+        let row_w = p.w - 14.0 - 22.0
+        let left = std.num.clamp(row_w * 0.5, 40.0, std.num.max(row_w - 47.0, 40.0))
+        let x = 260.0 + left + 3.5
+        let y = BAR_H + vena.DIFF_HEAD_H + 10.0
+        t.event(.Move { x, y })
+        let .Some(hot) = t.doc().diff else { assert false; return }
+        assert hot.hot && t.app.pointer == .ResizeEW
+        let before = hot.split
+        t.event(.Down { x, y })
+        t.event(.Move { x: x + t.app.pane().w * 0.2, y })
+        t.event(.Up { x: x + t.app.pane().w * 0.2, y })
+        let .Some(gripped) = t.doc().diff else { assert false; return }
+        assert !gripped.grip && gripped.split > before
+        t.event(.Move { x: 500.0, y: 200.0 })
+        let .Some(cool) = t.doc().diff else { assert false; return }
+        assert !cool.hot && t.app.pointer == .Default
+        t.app.term_on = true
+        t.paint()
+        t.event(.Move { x: 500.0, y: BAR_H + t.app.pane().h + 2.0 })
+        assert t.app.term_hot && t.app.pointer == .ResizeNS
+        t.event(.Move { x: 500.0, y: 200.0 })
+        assert !t.app.term_hot && t.app.pointer == .Default
+        t.tell(.Close(t.app.docs.len() - 1))
+    }
+}
+
+test "source rows report the hovered row" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.app.side_on = true
+        t.app.side = .Source
+        t.app.git_root = "/work"
+        t.app.git_files = [
+            vena.GitFile { path: "plan.txt", index: 'M', work: 'M' },
+            vena.GitFile { path: "new.txt", work: '?', untracked: true },
+        ]
+        t.app.git_slots = git_slots_for(t.app.git_files, [])
+        t.paint()
+        t.event(.Move { x: 120.0, y: 20.0 })
+        assert t.app.git_top_hot
+        let top = BAR_H + HEAD_H + GIT_FORM_H
+        t.event(.Move { x: 120.0, y: top + 13.0 })
+        assert !t.app.git_top_hot && t.app.git_over == .Some(0)
+        t.event(.Move { x: 120.0, y: top + ROW_H + 13.0 })
+        assert t.app.git_over == .Some(1)
+        t.event(.Move { x: 120.0, y: top + 2.0 * ROW_H + 13.0 })
+        assert t.app.git_over == .Some(2)
+    }
+}
+
+test "diff scrolls horizontally and resizes the split" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let long = "x".repeat(400)
+        let diff = vena.Diff.of(vena.DiffSpec {
+            key: "k", title: "long.txt", old_text: "$long a\n", new_text: "$long b\n",
+            old_label: "Index", new_label: "Working Tree",
+        })
+        assert diff.cols >= 400
+        t.app.docs.push(Doc { diff: .Some(move diff), name: "long.txt (Changes)" })
+        t.app.show(t.app.docs.len() - 1)
+        t.paint()
+        t.tell(.DiffWheel(80.0, 0.0, 0.0))
+        let .Some(moved) = t.doc().diff else { assert false; return }
+        assert moved.old_left > 0.0 && moved.new_left == 0.0
+        t.tell(.DiffWheel(80.0, 0.0, t.app.pane().w - 20.0))
+        let .Some(right) = t.doc().diff else { assert false; return }
+        assert right.old_left == moved.old_left && right.new_left > 0.0
+        let before = moved.split
+        let wide = t.app.pane().w * 0.2
+        t.tell(.DiffGrip(true))
+        t.tell(.DiffDrag(wide))
+        let .Some(gripped) = t.doc().diff else { assert false; return }
+        assert gripped.grip && gripped.split > before
+        t.tell(.DiffGrip(false))
+        let .Some(released) = t.doc().diff else { assert false; return }
+        assert !released.grip && released.split > before
+        assert vena.diff_piece("abcdef", 2, 3) == "cde"
+        assert vena.diff_piece("a\tb", 1, 4) == "    "
+    }
+}

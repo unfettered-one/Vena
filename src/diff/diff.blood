@@ -1,0 +1,339 @@
+namespace vena
+
+pub const DIFF_HEAD_H: f32 = 40.0
+pub const DIFF_NUM_W: f32 = 42.0
+pub const DIFF_SIGN_W: f32 = 18.0
+
+@derive(Copy, Eq)
+pub enum DiffTone { Same, Removed, Added }
+
+@derive(Copy, Eq)
+pub enum DiffLayout { SideBySide, Inline }
+
+@derive(Copy, Eq)
+pub enum DiffStep { Next, Previous }
+
+@derive(Copy, Eq)
+pub enum DiffPane { Left, Right }
+
+@derive(Copy, Eq)
+pub enum DiffKind { Plain, Working, Staged }
+
+pub struct DiffSpec {
+    pub key: str = ""
+    pub title: str = ""
+    pub old_text: str = ""
+    pub new_text: str = ""
+    pub old_label: str = ""
+    pub new_label: str = ""
+    pub kind: DiffKind = .Plain
+    pub root: str = ""
+    pub path: str = ""
+    pub from: str = ""
+    pub untracked: bool = false
+}
+
+@derive(Copy)
+pub struct DiffHunk {
+    pub row: u64 = 0
+    pub row_count: u64 = 0
+    pub inline_row: u64 = 0
+    pub inline_count: u64 = 0
+    pub old_start: u64 = 0
+    pub old_len: u64 = 0
+    pub new_start: u64 = 0
+    pub new_len: u64 = 0
+}
+
+@derive(Copy)
+pub struct DiffCell {
+    pub present: bool = false
+    pub line: u64 = 0
+    pub tone: DiffTone = .Same
+}
+
+@derive(Copy)
+pub struct DiffRow {
+    pub old: DiffCell = DiffCell {},
+    pub new: DiffCell = DiffCell {},
+    pub change: bool = false
+}
+
+@derive(Copy)
+pub struct DiffInlineRow {
+    pub old: DiffCell = DiffCell {},
+    pub new: DiffCell = DiffCell {},
+    pub change: bool = false
+}
+
+pub struct Diff {
+    pub key: str = ""
+    pub title: str = ""
+    pub old_label: str = ""
+    pub new_label: str = ""
+    pub old_text: str = ""
+    pub new_text: str = ""
+    priv old_starts: Vec<u64> = []
+    priv new_starts: Vec<u64> = []
+    pub rows: Vec<DiffRow> = []
+    pub inline: Vec<DiffInlineRow> = []
+    pub hunks: Vec<DiffHunk> = []
+    pub kind: DiffKind = .Plain
+    pub root: str = ""
+    pub path: str = ""
+    pub from: str = ""
+    pub untracked: bool = false
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    pub cols: u64 = 0
+    pub layout: DiffLayout = .SideBySide
+    pub top: f32 = 0.0
+    pub left: f32 = 0.0
+    pub old_left: f32 = 0.0
+    pub new_left: f32 = 0.0
+    pub active: DiffPane = .Left
+    pub split: f32 = 0.5
+    pub split0: f32 = 0.5
+    pub grip: bool = false
+    pub hot: bool = false
+}
+
+priv fn diff_lf(text: str) -> str {
+    if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text.clone() }
+}
+
+priv fn diff_char_cols(c: u32) -> u64 {
+    if c == '\t' { return 4 }
+    if c < 0x300 { return 1 }
+    if c < 0x370 || c == 0x200d || (c >= 0xfe00 && c <= 0xfe0f) { return 0 }
+    if (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
+        || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60)
+        || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd) { return 2 }
+    1
+}
+
+priv fn diff_text_cols(text: str) -> u64 {
+    let most: u64 = 0
+    let col: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        i += ch.len
+        if ch.c == '\n' {
+            most = std.num.max(most, col)
+            col = 0
+        } else {
+            col += diff_char_cols(ch.c)
+        }
+    }
+    std.num.max(most, col)
+}
+
+pub fn diff_piece(text: str, skip: u64, fit: u64) -> str {
+    if fit == 0 { return "" }
+    let end = skip + fit
+    let out = ""
+    let col: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        i += ch.len
+        let n = if ch.c == '\t' { 4 } else { diff_char_cols(ch.c) }
+        if col >= end { break }
+        if col >= skip && col + n <= end {
+            if ch.c == '\t' { out.push("    ") } else { out.push(std.text.from_scalar(ch.c)) }
+        } else if ch.c == '\t' && col < skip && col + n > skip {
+            let k = skip - col
+            while k < n && col + k < end { out.push(" "); k += 1 }
+        } else if ch.c != '\t' && col < skip && col + n > skip && n == 1 {
+            out.push(std.text.from_scalar(ch.c))
+        }
+        col += n
+    }
+    out
+}
+
+priv fn diff_starts(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if text.is_empty() { return out }
+    out.push(0)
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' && i + 1 < text.len() { out.push(i + 1) }
+    }
+    out
+}
+
+priv fn diff_line_of(text: str, starts: [u64], i: u64) -> str {
+    if i >= starts.len() { return "" }
+    let a = starts[i]
+    let b = if i + 1 < starts.len() { starts[i + 1] - 1 }
+        else if !text.is_empty() && text.byte(text.len() - 1) == '\n' { text.len() - 1 }
+        else { text.len() }
+    if b < a { return "" }
+    text[a..b]
+}
+
+pub fn Diff.of(move spec: DiffSpec) -> Diff {
+    let old = diff_lf(spec.old_text)
+    let new = diff_lf(spec.new_text)
+    let old_starts = diff_starts(old)
+    let new_starts = diff_starts(new)
+    let old_bytes = std.bytes.of_str(old)
+    let new_bytes = std.bytes.of_str(new)
+    let edits = diff.diff_lines(old_bytes.view_of(), new_bytes.view_of())
+    let stats = diff.stats(edits.view_of())
+    let rows: Vec<DiffRow> = []
+    let inline: Vec<DiffInlineRow> = []
+    let hunks: Vec<DiffHunk> = []
+    let i: u64 = 0
+    while i < edits.len() {
+        if edits[i].op == .Equal {
+            let e = edits[i]
+            for k in 0..e.a_len {
+                let old_cell = DiffCell { present: true, line: e.a_start + k, tone: .Same }
+                let new_cell = DiffCell { present: true, line: e.b_start + k, tone: .Same }
+                rows.push(DiffRow { old: old_cell, new: new_cell })
+                inline.push(DiffInlineRow { old: old_cell, new: new_cell })
+            }
+            i += 1
+            continue
+        }
+        let old_start = edits[i].a_start
+        let new_start = edits[i].b_start
+        let old_len: u64 = 0
+        let new_len: u64 = 0
+        let j = i
+        while j < edits.len() && edits[j].op != .Equal {
+            old_len += edits[j].a_len
+            new_len += edits[j].b_len
+            j += 1
+        }
+        let row_at = rows.len()
+        let inline_at = inline.len()
+        let count = std.num.max(old_len, new_len)
+        for k in 0..count {
+            let old_cell = if k < old_len {
+                DiffCell { present: true, line: old_start + k, tone: .Removed }
+            } else { DiffCell {} }
+            let new_cell = if k < new_len {
+                DiffCell { present: true, line: new_start + k, tone: .Added }
+            } else { DiffCell {} }
+            rows.push(DiffRow { old: old_cell, new: new_cell, change: true })
+        }
+        for k in 0..old_len {
+            inline.push(DiffInlineRow {
+                old: DiffCell { present: true, line: old_start + k, tone: .Removed },
+                new: DiffCell {}, change: true,
+            })
+        }
+        for k in 0..new_len {
+            inline.push(DiffInlineRow {
+                old: DiffCell {},
+                new: DiffCell { present: true, line: new_start + k, tone: .Added },
+                change: true,
+            })
+        }
+        hunks.push(DiffHunk {
+            row: row_at, row_count: count, inline_row: inline_at, inline_count: old_len + new_len,
+            old_start, old_len, new_start, new_len,
+        })
+        i = j
+    }
+    let cols = std.num.max(diff_text_cols(old), diff_text_cols(new))
+    Diff {
+        key: spec.key, title: spec.title, old_label: spec.old_label, new_label: spec.new_label,
+        old_text: old, new_text: new, old_starts, new_starts, rows, inline, hunks,
+        kind: spec.kind, root: spec.root, path: spec.path, from: spec.from, untracked: spec.untracked,
+        added: stats.added, removed: stats.deleted, cols: cols,
+    }
+}
+
+pub fn Diff.hunk_ok(d: Diff) -> bool {
+    d.kind == .Working && !d.untracked
+}
+
+pub fn Diff.hunk_at(d: Diff, layout: DiffLayout, row: u64) -> Option<u64> {
+    for i in 0..d.hunks.len() {
+        let start = if layout == .SideBySide { d.hunks[i].row } else { d.hunks[i].inline_row }
+        if start == row { return .Some(i) }
+    }
+    .None
+}
+
+fn diff_lines_of(text: str) -> (Vec<str>, bool) {
+    let out: Vec<str> = []
+    let starts = diff_starts(text)
+    for i in 0..starts.len() { out.push(diff_line_of(text, starts, i).clone()) }
+    let ends = !text.is_empty() && text.byte(text.len() - 1) == '\n'
+    (out, ends)
+}
+
+pub fn Diff.revert_hunk(d: Diff, h: u64) -> Option<str> {
+    if !d.hunk_ok() || h >= d.hunks.len() { return .None }
+    let hk = d.hunks[h]
+    let (old_lines, _) = diff_lines_of(d.old_text)
+    let (new_lines, ends) = diff_lines_of(d.new_text)
+    if hk.old_start + hk.old_len > old_lines.len() || hk.new_start + hk.new_len > new_lines.len() { return .None }
+    let out_lines: Vec<str> = []
+    for i in 0..hk.new_start { out_lines.push(new_lines[i].clone()) }
+    for i in hk.old_start..hk.old_start + hk.old_len { out_lines.push(old_lines[i].clone()) }
+    for i in hk.new_start + hk.new_len..new_lines.len() { out_lines.push(new_lines[i].clone()) }
+    let out = ""
+    for i in 0..out_lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push(out_lines[i])
+    }
+    if ends && out_lines.len() > 0 { out.push("\n") }
+    .Some(move out)
+}
+
+pub fn Diff.count(d: Diff, layout: DiffLayout) -> u64 {
+    if layout == .SideBySide { d.rows.len() } else { d.inline.len() }
+}
+
+pub fn Diff.old_line(d: Diff, i: u64) -> str { diff_line_of(d.old_text, d.old_starts, i) }
+pub fn Diff.new_line(d: Diff, i: u64) -> str { diff_line_of(d.new_text, d.new_starts, i) }
+
+pub fn Diff.has_changes(d: Diff) -> bool { d.added + d.removed > 0 }
+
+fn diff_change_start(d: Diff, layout: DiffLayout, i: u64) -> bool {
+    if layout == .SideBySide {
+        if !d.rows[i].change { return false }
+        i == 0 || !d.rows[i - 1].change
+    } else {
+        if !d.inline[i].change { return false }
+        i == 0 || !d.inline[i - 1].change
+    }
+}
+
+pub fn Diff.next_change(d: Diff, layout: DiffLayout, step: DiffStep, from: u64) -> u64 {
+    let n = d.count(layout)
+    if n == 0 { return 0 }
+    if step == .Next {
+        let i = from + 1
+        while i < n {
+            if diff_change_start(d, layout, i) { return i }
+            i += 1
+        }
+        let i = 0
+        while i < n {
+            if diff_change_start(d, layout, i) { return i }
+            i += 1
+        }
+        0
+    } else {
+        if from > 0 {
+            let i = from
+            while i > 0 {
+                i -= 1
+                if diff_change_start(d, layout, i) { return i }
+            }
+        }
+        let i = n
+        while i > 0 {
+            i -= 1
+            if diff_change_start(d, layout, i) { return i }
+        }
+        0
+    }
+}

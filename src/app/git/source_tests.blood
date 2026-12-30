@@ -1,0 +1,48 @@
+namespace vena.app
+
+test "source slots group staged and unstaged files" {
+    let files: [vena.GitFile] = [
+        vena.GitFile { path: "staged.txt", index: 'M', work: '.' },
+        vena.GitFile { path: "both.txt", index: 'M', work: 'M' },
+        vena.GitFile { path: "new.txt", work: '?', untracked: true },
+        vena.GitFile { path: "gone.txt", index: 'D', work: '.' },
+    ]
+    let slots = git_slots_for(files, [])
+    assert slots.len() == 7
+    assert slots[0].header && slots[0].staged
+    assert !slots[1].header && slots[1].staged && slots[1].file == 1
+    assert slots[2].file == 3 && slots[3].file == 0
+    assert slots[4].header && !slots[4].staged
+    assert slots[5].file == 1 && slots[6].file == 2
+    assert git_first_file(slots) == 1
+}
+
+test "tint keeps changed files and selects the first file" {
+    let g = vena.Git {
+        branch: "main", root: "/repo", marks: Map.new(),
+        files: [vena.GitFile { path: "a.txt", index: 'M', work: '.' }],
+    }
+    g.marks.insert("a.txt", .Changed)
+    let app = App {}
+    app.tint(g)
+    assert app.branch == "main" && app.git_root == "/repo" && app.git_files.len() == 1
+    assert app.git_slots.len() == 2 && app.git_sel == 1
+}
+
+test "source slots nest folders and honor collapsed folders" {
+    let files: [vena.GitFile] = [
+        vena.GitFile { path: "src/lib/a.blood", index: 'M', work: '.' },
+        vena.GitFile { path: "src/b.blood", work: '?', untracked: true },
+        vena.GitFile { path: "top.txt", index: 'A', work: '.' },
+    ]
+    let open = git_slots_for(files, [])
+    assert open.len() == 8
+    assert open[0].header && open[1].folder && open[1].name == "src" && open[1].open
+    assert open[2].folder && open[2].name == "lib" && open[2].depth == 1
+    assert open[3].file == 0 && open[3].depth == 2 && open[3].name == "a.blood"
+    let shut = ["S|src/"]
+    let closed = git_slots_for(files, shut)
+    assert closed.len() == 6
+    assert closed[1].folder && !closed[1].open
+    assert closed[2].name == "top.txt" && closed[2].file == 2
+}

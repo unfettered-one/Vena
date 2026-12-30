@@ -3,12 +3,16 @@ namespace vena.app
 
 priv fn dock(s: App, mut v: ui.View<Msg>, lay: Lay) {
     v.col("dock", ui.Box { h: .Fixed(s.term_h), style: v.style(ui.Style { bg: .Some(s.look.back), clip_children: true }) }) { mut v =>
-        v.stack("edge", ui.Box { h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(s.look.edge), hover_bg: .Some(s.look.accent) }) }) { mut _v => }
+        let hot = s.term_hot
+        v.stack("edge", ui.Box { h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(if hot { s.look.accent } else { s.look.edge }) }) }) { mut _v => }
         v.on_input({ move e => match e.kind {
             .Down { button: .Left, .. } => .Take
-            .Move => if e.rect.y > 0.0 && e.y != 0.0 && (e.y < 0.0 || e.y > 5.0) { .Send(.Split(e.rect.y + e.y)) } else { .Pass }
-            .Up { button: .Left } => .Take
-            _ => .Pass
+            .Move => if e.rect.y > 0.0 && e.y != 0.0 && (e.y < 0.0 || e.y > 5.0) { .Send(.Split(e.rect.y + e.y)) }
+                else if e.rect.y > 0.0 && e.y >= 0.0 && e.y <= 5.0 { if !hot { .Send(.TermHot(true)) } else { .Pass } }
+                else { .Pass },
+            .Up { button: .Left } => if e.rect.y > 0.0 && e.y >= 0.0 && e.y <= 5.0 { .Send(.TermHot(true)) } else { .Send(.TermHot(false)) },
+            .Leave => .Send(.TermHot(false)),
+            _ => .Pass,
         } })
         v.row("bar", ui.Box { h: .Fixed(DOCK_BAR_H - 1.0), gap: 2.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
             for i in 0..s.terms.len() {

@@ -7,7 +7,7 @@ pub fn menu_bar() -> str {
     let menus: [(str, [Option<Command>]); 5] = [
         ("File", [.Some(.NewFile), .Some(.MakeFile), .Some(.NewFolder), .None, .Some(.OpenFile), .Some(.OpenFolder), .Some(.CloseFolder), .None, .Some(.Save), .Some(.SaveAs), .Some(.SaveAll), .None, .Some(.CloseTab)])
         ("Edit", [.None, .Some(.Find), .Some(.Search), .None, .Some(.Comment)])
-        ("View", [.Some(.Palette), .None, .Some(.ToggleSide), .Some(.ShowFiles), .Some(.ToggleTerm)])
+        ("View", [.Some(.Palette), .None, .Some(.ToggleSide), .Some(.ShowFiles), .Some(.ShowSource), .Some(.ToggleTerm)])
         ("Go", [.Some(.GoFile), .Some(.GoLine), .None, .Some(.Define), .Some(.Describe), .Some(.NextProblem), .Some(.ShowProblems), .None, .Some(.NextTab), .Some(.LastTab)])
         ("Terminal", [.Some(.NewTerm)])
     ]

@@ -2,12 +2,12 @@
 namespace vena.app
 
 fn App.act(mut s: App, a: vena.Act) {
-    if s.at >= s.docs.len() { return }
+    if s.at >= s.docs.len() || s.docs[s.at].diff is .Some(_) { return }
     let p = s.pane()
     s.docs[s.at].code.act(a, p)
 }
 
-pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     match move msg {
         .Start => if s.docs.is_empty() { cmds.focus(ui.key("root")) } else { cmds.focus(code_id()) }
         .Beat => s.beat()
@@ -64,12 +64,35 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         }
         .Close(i) => s.part(.Tab(i), mut cmds)
         .Answer(a) => s.answer(a, mut cmds)
+        .GitMessage(t) => { s.git_message = move t; s.keep = true }
+        .GitRefresh => s.git_refresh()
+        .GitStageAll => s.git_stage_all()
+        .GitUnstageAll => s.git_unstage_all()
+        .GitCommit => s.git_commit()
+        .GitDown { i, x, w } => s.git_down(i, x, w, mut cmds)
+        .GitKey(key, mods) => s.git_key(key, mods, mut cmds)
+        .DiffWheel(dx, dy, x) => s.diff_scroll(dx, dy, x)
+        .DiffKey(key) => s.diff_key(key)
+        .DiffChange(step) => s.diff_change(step)
+        .DiffMode(layout) => s.diff_mode(layout)
+        .DiffGrip(on) => s.diff_grip(on)
+        .DiffDrag(x) => s.diff_drag(x)
+        .DiffScrollTo(ratio, pane) => s.diff_scroll_to(ratio, pane)
+        .DiffHot(on) => s.diff_hot(on)
+        .DiffHunk(h) => s.diff_revert_hunk(h)
+        .DiffRevert => s.diff_revert_file()
+        .DiffStage => s.diff_stage_file()
+        .GitOver(i) => s.git_over = i
+        .GitTopHot(on) => s.git_top_hot = on
+        .SideHot(on) => { s.side_hot = on; s.pointer = if on { .ResizeEW } else { .Default } }
+        .TermHot(on) => { s.term_hot = on; s.pointer = if on { .ResizeNS } else { .Default } }
         .Show(side) => {
             if s.side_on && s.side == side { s.side_on = false; return }
             s.side = side
             s.side_on = true
             if side is .Search { cmds.focus(seek_id()) }
             if side is .Problems { s.scroll_side(0.0) }
+            if side is .Source { s.git_old = true; s.scroll_side(0.0); cmds.focus(rows_id()) }
         }
         .TreeDown { i, clicks, mods, x, y } => { s.tree_press(i, clicks, mods, x, y, mut cmds) }
         .TreeMove { i, x, y } => s.tree_drag(i, x, y)
@@ -85,7 +108,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .MenuMark(down) => s.menu_mark(down)
         .MenuTake => if s.menu is .Some(m) && m.mark is .Some(i) && i < m.rows.len() && m.rows[i] is .Some(c) { s.menu = .None; s.run(c, mut cmds) }
         .MenuPick(c) => { s.menu = .None; s.run(c, mut cmds) }
-        .Width(w) => { s.side_w = std.num.clamp(w, SIDE_LEAST, SIDE_MOST); s.pointer = .ResizeEW; s.keep = true }
+        .Width(w) => { s.side_w = std.num.clamp(w, SIDE_LEAST, SIDE_MOST); s.side_hot = true; s.pointer = .ResizeEW; s.keep = true }
         .Point(p) => s.pointer = p
         .Project(i) => if i < s.projects.len() { let path = s.projects[i].clone(); s.part(.Folder(path), mut cmds) }
         .Make(name) => if std.mem.replace(mut s.files.making, .None) is .Some(m) { s.files.making = .Some(Making { text: move name, ..m }) }
@@ -160,7 +183,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             if vena.term_input(e, metrics, size, context, mut s.terms[s.term_at].scroll) is .Some(p) { s.terms[s.term_at].input(p, s.now) }
         }
         .TermClose(i) => s.drop_term(i, mut cmds)
-        .Split(y) => s.term_h = std.num.clamp(s.win.h - STATUS_H - y, 90.0, std.num.max(s.win.h - 220.0, 90.0))
+        .Split(y) => { s.term_h = std.num.clamp(s.win.h - STATUS_H - y, 90.0, std.num.max(s.win.h - 220.0, 90.0)); s.term_hot = true; s.pointer = .ResizeNS }
         .TermWake | .Nothing => {}
     }
 }
@@ -175,7 +198,7 @@ pub fn App.paste(mut s: App, text: str) {
 pub fn App.settle(mut s: App) {
     let lay = s.lay(s.win)
     for t in mut s.terms { t.resize(lay.main_w, s.term_h - DOCK_BAR_H, s.now) }
-    if s.at < s.docs.len() {
+    if s.at < s.docs.len() && s.docs[s.at].diff is .None {
         if s.docs[s.at].glance && s.docs[s.at].dirty() { s.docs[s.at].glance = false }
         let c = s.docs[s.at].code
         let end = ((c.top + lay.code_h) / vena.LINE_H).to_u64() + 2

@@ -2,7 +2,7 @@
 namespace vena.app
 
 test "typing changes a file, and only saving writes it" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.write("dark ")
@@ -15,7 +15,7 @@ test "typing changes a file, and only saving writes it" {
 }
 
 test "closing unsaved text asks, and can stay, drop or save" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/zed.txt")
         t.write("not ")
@@ -35,7 +35,7 @@ test "closing unsaved text asks, and can stay, drop or save" {
 }
 
 test "the first save warns when another program changed the file" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/zed.txt")
         t.write("ours ")
@@ -48,7 +48,7 @@ test "the first save warns when another program changed the file" {
 }
 
 test "find goes round the matches, and replacing all is one step to undo" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.letter('f')
@@ -69,7 +69,7 @@ test "find goes round the matches, and replacing all is one step to undo" {
 }
 
 test "the find bar keeps both fields in one aligned column" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.letter('f')
@@ -87,7 +87,7 @@ test "the find bar keeps both fields in one aligned column" {
 }
 
 test "a file opens by part of its name" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.letter('p')
         assert t.scene.focused() == query_id()
@@ -98,7 +98,7 @@ test "a file opens by part of its name" {
 }
 
 test "the palette keeps its input inside one card" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.letter('p')
@@ -112,7 +112,7 @@ test "the palette keeps its input inside one card" {
 }
 
 test "a search of the folder opens the line it found" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.letter('f', CMD_SHIFT)
         assert t.scene.focused() == seek_id()
@@ -124,7 +124,7 @@ test "a search of the folder opens the line it found" {
 }
 
 test "the keyboard goes to the terminal and back" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.letter('j')
@@ -137,7 +137,7 @@ test "the keyboard goes to the terminal and back" {
 }
 
 test "a restart brings back the folder, the tabs, the caret and the sidebar" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.edit("/work/src/app.ts")

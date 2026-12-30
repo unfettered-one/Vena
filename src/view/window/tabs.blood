@@ -29,7 +29,8 @@ priv fn tab(s: App, mut v: ui.View<Msg>, i: u64, w: f32) {
     let look = v.style(ui.Style { bg: .Some(if on { l.edge } else { ui.Color.clear() }), hover_bg: .Some(if on { l.edge } else { l.lit }), radius: 8.0, pad: ui.Insets { left: 9.0, top: 0.0, right: 6.0, bottom: 0.0 } })
     v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(30.0), gap: 6.0, align: .Center, style: look }) { mut v =>
         v.on_click(.Tab(i))
-        icon(mut v, l, d.name)
+        if d.diff is .Some(_) { v.system_symbol("icon", "rectangle.split.2x1", 17.0, 12.0, 1u8, .Color { color: l.quiet }) }
+        else { icon(mut v, l, d.name) }
         // A tab that the next file replaces is fainter.
         let ink = if d.changed { l.warn } else if d.glance { l.quiet } else if on { l.ink } else { l.soft }
         v.text_box("name", d.name, .Fill, .Fixed(17.0), words(mut v, ink, 12.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))

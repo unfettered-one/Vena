@@ -31,7 +31,7 @@ priv fn serve(mut s: App, host: u64) needs { ui.WindowHost } {
 }
 
 /// Does what the menu bar was asked, and follows the colours of the system.
-priv fn follow_mac(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { vena.MacHost, ui.WindowHost, std.sys.Fs } {
+priv fn follow_mac(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { vena.MacHost, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let i = vena.MacHost.picked()
     if i >= 0 && i.to_u64() < COMMANDS.len() {
         let c = COMMANDS[i.to_u64()].0

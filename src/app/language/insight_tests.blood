@@ -4,7 +4,7 @@ namespace vena.app
 priv fn offer(label: str) -> vena.Item { vena.Item { label: label.clone(), detail: "", insert: label.clone() } }
 
 test "typing narrows what is offered, and Return takes it" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         std.sys.write_text("/work/src/app.blood", "const a = 1\nconst b = a\n")?
         t.edit("/work/src/app.blood")
@@ -20,7 +20,7 @@ test "typing narrows what is offered, and Return takes it" {
 }
 
 test "an answer to an old question is left out" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         std.sys.write_text("/work/src/app.blood", "const a = 1\nconst b = a\n")?
         t.edit("/work/src/app.blood")

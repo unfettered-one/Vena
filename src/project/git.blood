@@ -2,12 +2,40 @@ namespace vena
 
 @derive(Copy, Eq) pub enum Mark { Changed, Added, Deleted, Conflict, Untracked }
 
+pub struct GitFile {
+    pub path: str = ""
+    pub old: str = ""
+    pub index: u8 = '.'
+    pub work: u8 = '.'
+    pub untracked: bool = false
+    pub conflict: bool = false
+}
+
+pub fn GitFile.staged(f: GitFile) -> bool {
+    !f.conflict && f.index != '.' && f.index != '?'
+}
+
+pub fn GitFile.unstaged(f: GitFile) -> bool {
+    f.conflict || f.untracked || (f.work != '.' && f.work != '?')
+}
+
 pub struct Git {
     pub branch: str = ""
     pub ahead: u64 = 0
     pub behind: u64 = 0
     pub marks: Map<str, Mark>
+    pub files: Vec<GitFile> = []
     pub root: str = ""
+}
+
+pub fn GitFile.mark(f: GitFile) -> Mark { git_mark(f) }
+
+priv fn git_mark(f: GitFile) -> Mark {
+    if f.conflict { return .Conflict }
+    if f.untracked { return .Untracked }
+    if f.index == 'D' || f.work == 'D' { return .Deleted }
+    if f.index == 'A' || f.work == 'A' { return .Added }
+    .Changed
 }
 
 priv fn git_parse_bytes(out: [u8]) -> Git {
@@ -19,18 +47,21 @@ priv fn git_parse_bytes(out: [u8]) -> Git {
         let record = out[at..end]
         at = end + 1
         // A rename's original path is a separate field and can look like a record.
+        let old: str = ""
         if record.len() >= 2 && record[0] == '2' && record[1] == ' ' {
             let source_end = std.bytes.find_byte(out, at, out.len(), 0)
             if source_end == out.len() { break }
+            let source: Option<str> = try std.text.from_utf8_slice(out[at..source_end])
+            if source is .Some(s) { old = s }
             at = source_end + 1
         }
         let text: Option<str> = try std.text.from_utf8_slice(record)
-        if text is .Some(s) { git_record(mut g, s) }
+        if text is .Some(s) { git_record(mut g, s, old) }
     }
     g
 }
 
-priv fn git_record(mut g: Git, s: str) {
+priv fn git_record(mut g: Git, s: str, old: str) {
     let head: Option<str> = try std.text.strip_prefix(s, "# branch.head ")
     if head is .Some(branch) {
         g.branch = branch
@@ -46,7 +77,11 @@ priv fn git_record(mut g: Git, s: str) {
         return
     }
     if s.starts_with("? ") {
-        if s.len() > 2 { g.marks.insert(s[2..].clone(), .Untracked) }
+        if s.len() > 2 {
+            let path = s[2..].clone()
+            g.files.push(GitFile { path: path.clone(), work: '?', untracked: true })
+            g.marks.insert(path, .Untracked)
+        }
         return
     }
     let fields: u64 = if s.starts_with("1 ") { 9 }
@@ -56,11 +91,15 @@ priv fn git_record(mut g: Git, s: str) {
     let parts = std.text.splitn(s, " ", fields)
     if parts.len() != fields || parts[1].len() != 2 || parts[fields - 1].is_empty() { return }
     let xy = parts[1]
-    let mark: Mark = if fields == 11 { .Conflict }
-        else if xy.contains("D") { .Deleted }
-        else if xy.contains("A") { .Added }
-        else { .Changed }
-    g.marks.insert(parts[fields - 1].clone(), mark)
+    let path = parts[fields - 1].clone()
+    let file = if fields == 11 {
+        GitFile { path: path.clone(), index: 'U', work: 'U', conflict: true }
+    } else {
+        GitFile { path: path.clone(), old: old.clone(), index: xy.byte(0), work: xy.byte(1) }
+    }
+    let mark = git_mark(file)
+    g.files.push(move file)
+    g.marks.insert(path, mark)
 }
 
 @derive(Copy, Eq) priv enum GitRead { Reading, Waiting, Ready, Failed }
@@ -83,7 +122,7 @@ priv fn git_spawn(words: Vec<str>) -> GitProbe needs { std.sys.Process } fails {
 pub fn GitAsk.start(folder: str) -> GitAsk needs { std.sys.Process } fails { std.sys.IoError } {
     let root = git_spawn(["git", "-C", folder.clone(), "rev-parse", "--show-toplevel"])?
     errdefer git_abort(move root)
-    let status = git_spawn(["git", "--no-optional-locks", "-C", folder.clone(), "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"])?
+    let status = git_spawn(["git", "--no-optional-locks", "-C", folder.clone(), "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?
     GitAsk { root: move root, status: move status }
 }
 
@@ -149,4 +188,75 @@ pub fn GitAsk.drop(move g: GitAsk) needs { std.sys.Process } {
     let GitAsk { root, status } = move g
     git_abort(move root)
     git_abort(move status)
+}
+
+priv fn git_why(out: std.sys.Output) -> str {
+    let err = out.stderr.trim().clone()
+    if !err.is_empty() { return err }
+    let msg = out.stdout.trim().clone()
+    if !msg.is_empty() { msg } else { "git failed" }
+}
+
+pub fn git_run(root: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let words: Vec<str> = ["git", "--no-optional-locks", "-C", root.clone()]
+    for a in args { words.push(a.clone()) }
+    let cmd = std.sys.argv_command(words)
+    cmd.cwd = root.clone()
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => return .Some(git_why(output)),
+        std.sys.IoError { .. } => return .Some("git couldn't be run"),
+    }
+    .None
+}
+
+pub fn git_add(root: str, paths: [str]) -> Option<str> needs { std.sys.Process } {
+    let args: Vec<str> = ["add", "-A", "--"]
+    for p in paths { args.push(p.clone()) }
+    git_run(root, args)
+}
+
+pub fn git_add_all(root: str) -> Option<str> needs { std.sys.Process } {
+    git_run(root, ["add", "-A", "--", "."])
+}
+
+pub fn git_unstage(root: str, paths: [str]) -> Option<str> needs { std.sys.Process } {
+    if paths.len == 0 { return .None }
+    let args: Vec<str> = ["reset", "-q", "HEAD", "--"]
+    for p in paths { args.push(p.clone()) }
+    git_run(root, args)
+}
+
+pub fn git_commit(root: str, message: str) -> Option<str> needs { std.sys.Process } {
+    if message.trim().is_empty() { return .Some("Write a commit message first") }
+    git_run(root, ["commit", "-q", "-m", message.clone()])
+}
+
+pub fn git_blob(root: str, spec: str) -> Option<str> needs { std.sys.Process } {
+    let words: Vec<str> = ["git", "--no-optional-locks", "-C", root.clone(), "show", "--no-ext-diff", spec.clone()]
+    let cmd = std.sys.argv_command(words)
+    cmd.cwd = root.clone()
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } | std.sys.IoError { .. } => return .None,
+    }
+    .Some(out.stdout.clone())
+}
+
+pub fn git_discard(root: str, path: str, untracked: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let local = path.replace("/", if std.os.target() is .Windows { "\\" } else { "/" })
+    let full = join(root, local)
+    if untracked {
+        std.sys.Fs.remove(full) catch {
+            std.sys.IoError { .. } => return .Some("The file couldn't be removed"),
+        }
+        return .None
+    }
+    let .Some(text) = git_blob(root, ":$path") else { return .Some("The index version couldn't be read") }
+    std.sys.write_text(full, text) catch {
+        std.sys.IoError { .. } => return .Some("The file couldn't be written"),
+    }
+    .None
 }

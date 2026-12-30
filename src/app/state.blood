@@ -2,7 +2,7 @@
 namespace vena.app
 
 @derive(Copy, Eq)
-pub enum Side { Files, Search, Problems }
+pub enum Side { Files, Search, Problems, Source }
 
 struct Places { title: str, list: Vec<vena.Place> }
 
@@ -35,6 +35,28 @@ pub enum Msg {
     Close(u64)
     Answer(Answer)
     Show(Side)
+    GitMessage(str)
+    GitRefresh
+    GitStageAll
+    GitUnstageAll
+    GitCommit
+    GitDown { i: u64, x: f32, w: f32 }
+    GitKey(ui.KeyIn, ui.Mods)
+    DiffWheel(f32, f32, f32)
+    DiffKey(ui.KeyIn)
+    DiffChange(vena.DiffStep)
+    DiffMode(vena.DiffLayout)
+    DiffGrip(bool)
+    DiffDrag(f32)
+    DiffScrollTo(f32, vena.DiffPane)
+    DiffHot(bool)
+    DiffHunk(u64)
+    DiffRevert
+    DiffStage
+    GitOver(Option<u64>)
+    GitTopHot(bool)
+    SideHot(bool)
+    TermHot(bool)
     TreeDown { i: u64, clicks: u32, mods: ui.Mods, x: f32, y: f32 }
     TreeMove { i: u64, x: f32, y: f32 }
     TreeUp { copy: bool }
@@ -80,8 +102,21 @@ pub enum Msg {
     Nothing
 }
 
+pub struct GitSlot {
+    pub header: bool = false,
+    pub folder: bool = false,
+    pub staged: bool = false,
+    pub open: bool = true,
+    pub file: u64 = 0,
+    pub depth: u64 = 0,
+    pub name: str = "",
+    pub path: str = "",
+    pub mark: Option<vena.Mark> = .None
+}
+
 pub struct Doc {
     path: str = ""
+    diff: Option<vena.Diff> = .None
     name: str = ""
     code: vena.Code = vena.Code.of("", "")
     /// The version of the text that is on disk.
@@ -176,7 +211,20 @@ pub struct App {
     branch: str = ""
     /// How git sees each changed file, and the folders above it.
     marks: Map<str, vena.Mark> = Map.new()
+    git_files: Vec<vena.GitFile> = []
+    git_slots: Vec<GitSlot> = []
+    git_root: str = ""
+    git_ahead: u64 = 0
+    git_behind: u64 = 0
+    git_message: str = ""
+    git_sel: u64 = 0
+    git_slide: f32 = 0.0
+    git_shut: Vec<str> = []
     git_old: bool = false
+    git_over: Option<u64> = .None
+    git_top_hot: bool = false
+    side_hot: bool = false
+    term_hot: bool = false
 }
 
 const FONT: f32 = 13.0

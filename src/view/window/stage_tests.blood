@@ -32,14 +32,14 @@ fn Stage.paint(mut t: Stage) {
     let _ = t.scene.step_with(t.app, mut t.shell, ui.OutlineText {}, draw)
 }
 
-fn Stage.tell(mut t: Stage, move m: Msg) needs { std.sys.Fs } {
+fn Stage.tell(mut t: Stage, move m: Msg) needs { std.sys.Fs, std.sys.Process } {
     let cmds = ui.Cmds.new<Msg>()
     t.app.update(move m, mut cmds)
     t.paint()
     while cmds.pop() is .Some(e) { if e is .Focus { key } { t.event(.Focus { id: key }) } }
 }
 
-fn Stage.event(mut t: Stage, e: ui.Input) needs { std.sys.Fs } {
+fn Stage.event(mut t: Stage, e: ui.Input) needs { std.sys.Fs, std.sys.Process } {
     let turn = Turn { app: std.mem.replace(mut t.app, App {}), said: [] }
     t.scene.input_with(mut turn, e, { now, mut v => draw(now.app, mut v) }, { mut now, move m, move cmds => { now.said.push(move m); move cmds } })
     t.app = move turn.app
@@ -47,11 +47,11 @@ fn Stage.event(mut t: Stage, e: ui.Input) needs { std.sys.Fs } {
     t.paint()
 }
 
-fn Stage.press(mut t: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs } { t.event(.Key { key, mods }) }
+fn Stage.press(mut t: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs, std.sys.Process } { t.event(.Key { key, mods }) }
 
-fn Stage.letter(mut t: Stage, ch: u32, mods: ui.Mods = CMD) needs { std.sys.Fs } { t.press(.Char { ch }, mods) }
+fn Stage.letter(mut t: Stage, ch: u32, mods: ui.Mods = CMD) needs { std.sys.Fs, std.sys.Process } { t.press(.Char { ch }, mods) }
 
-fn Stage.write(mut t: Stage, text: str) needs { std.sys.Fs } { t.event(.Commit { text: text.clone() }) }
+fn Stage.write(mut t: Stage, text: str) needs { std.sys.Fs, std.sys.Process } { t.event(.Commit { text: text.clone() }) }
 
 /// The middle of the row that shows a path.
 fn Stage.spot(t: Stage, path: str) -> (f32, f32) {
@@ -62,18 +62,18 @@ fn Stage.spot(t: Stage, path: str) -> (f32, f32) {
     (0.0, 0.0)
 }
 
-fn Stage.click(mut t: Stage, x: f32, y: f32) needs { std.sys.Fs } {
+fn Stage.click(mut t: Stage, x: f32, y: f32) needs { std.sys.Fs, std.sys.Process } {
     t.event(.Move { x, y })
     t.event(.Down { x, y })
     t.event(.Up { x, y })
 }
 
-fn Stage.click_row(mut t: Stage, path: str) needs { std.sys.Fs } {
+fn Stage.click_row(mut t: Stage, path: str) needs { std.sys.Fs, std.sys.Process } {
     let (x, y) = t.spot(path)
     t.click(x, y)
 }
 
-fn Stage.drag(mut t: Stage, path: str, onto: str) needs { std.sys.Fs } {
+fn Stage.drag(mut t: Stage, path: str, onto: str) needs { std.sys.Fs, std.sys.Process } {
     let (x, y) = t.spot(path)
     t.event(.Move { x, y })
     t.event(.Down { x, y })
@@ -83,7 +83,7 @@ fn Stage.drag(mut t: Stage, path: str, onto: str) needs { std.sys.Fs } {
 }
 
 /// Opens a file for good, with the caret in it.
-fn Stage.edit(mut t: Stage, path: str) needs { std.sys.Fs } {
+fn Stage.edit(mut t: Stage, path: str) needs { std.sys.Fs, std.sys.Process } {
     assert t.app.open_path(path)
     t.paint()
     t.event(.Focus { id: code_id() })

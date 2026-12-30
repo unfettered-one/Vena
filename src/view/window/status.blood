@@ -11,6 +11,15 @@ priv fn status(s: App, mut v: ui.View<Msg>) {
                 v.text("name", s.branch, quiet)
             }
         }
+        if s.at < s.docs.len() && s.docs[s.at].diff is .Some(diff) {
+            v.space()
+            v.text("dold", diff.old_label, quiet)
+            v.system_symbol("darrow", "arrow.right", 11.0, 7.5, 1u8, .Color { color: s.look.faint })
+            v.text("dnew", diff.new_label, quiet)
+            v.text("dadd", "+${diff.added}", words(mut v, s.look.good, 11.5, ui.FACE_SEMIBOLD))
+            v.text("ddel", "-${diff.removed}", words(mut v, s.look.bad, 11.5, ui.FACE_SEMIBOLD))
+            return
+        }
         let bad = s.trouble()
         let said: Option<vena.Problem> = .None
         if s.at < s.docs.len() {

@@ -32,7 +32,7 @@ fn App.jump(mut s: App, row: u64, col: u64) {
     s.docs[s.at].code.act(.GoTo { row, col }, p)
 }
 
-fn App.take(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+fn App.take(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     let .Some(list) = s.list else { return }
     s.list = .None
     cmds.focus(code_id())

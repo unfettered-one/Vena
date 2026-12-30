@@ -33,6 +33,8 @@ priv fn command_symbol(c: Command) -> str {
         .Open => "doc", .Rename => "pencil", .Duplicate | .CopyFile => "doc.on.doc", .CutFile => "scissors"
         .PasteFile | .CopyPath | .CopyShort => "doc.on.clipboard", .TermHere => "terminal", .Reveal => "magnifyingglass"
         .Trash => "trash", .UndoFile => "arrow.uturn.backward", .CollapseAll => "arrow.down.right.and.arrow.up.left"
+        .ShowSource => "arrow.triangle.branch", .GitStageAll => "plus", .GitUnstageAll => "minus"
+        .GitCommit => "checkmark.circle", .GitMessage => "pencil", .GitRefresh => "arrow.clockwise"
     }
 }
 

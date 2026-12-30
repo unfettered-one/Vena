@@ -1,0 +1,256 @@
+/// The read-only diff viewer.
+namespace vena.app
+
+priv fn diff_bg(l: Look, tone: vena.DiffTone, present: bool) -> ui.Color {
+    if !present { return l.here }
+    match tone {
+        .Removed => ui.Color.with_alpha(l.bad, 0.10),
+        .Added => ui.Color.with_alpha(l.good, 0.10),
+        .Same => ui.Color.clear(),
+    }
+}
+
+priv fn diff_choice(mut v: ui.View<Msg>, l: Look, key: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if on { l.edge } else { ui.Color.clear() }), hover_bg: .Some(l.lit)
+        color: .Some(if on { l.ink } else { l.quiet })
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+priv fn diff_num(mut v: ui.View<Msg>, l: Look, key: str, text: str) {
+    let st = v.style(ui.Style {
+        color: .Some(l.faint), font: ui.Font { align: .Right, ..code_font() }, skip_text_measure: true
+    })
+    v.text_box(key, text, .Fixed(vena.DIFF_NUM_W), .Fixed(vena.LINE_H), st)
+}
+
+priv fn diff_body_text(mut v: ui.View<Msg>, l: Look, text: str, present: bool, skip: u64, fit: u64) {
+    let shown = if present { vena.diff_piece(text, skip, fit) } else { "" }
+    let st = v.style(ui.Style {
+        color: .Some(if present { l.ink } else { l.faint }), font: code_font(), skip_text_measure: true
+    })
+    v.text_box("t", shown, .Fill, .Fixed(vena.LINE_H), st)
+}
+
+priv fn diff_cell(mut v: ui.View<Msg>, l: Look, key: str, diff: vena.Diff, old_side: bool, cell: vena.DiffCell, w: f32, skip: u64, fit: u64) {
+    let bg = diff_bg(l, cell.tone, cell.present)
+    let text = if !cell.present { "" } else if old_side { diff.old_line(cell.line) } else { diff.new_line(cell.line) }
+    let num = if cell.present { "${cell.line + 1}" } else { "" }
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(bg) }) }) { mut v =>
+        diff_num(mut v, l, "n", num)
+        v.spacer("gap", .Fixed(8.0), .Fill)
+        diff_body_text(mut v, l, text, cell.present, skip, fit)
+    }
+}
+
+priv fn diff_revert_button(mut v: ui.View<Msg>, l: Look, h: u64) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.lit), radius: 4.0 })
+    v.stack("undo", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+        v.button_box("hit", "", .Fill, .Fill, st, .DiffHunk(h))
+        v.describe(0u8, "Revert change")
+        v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.system_symbol("s", "arrow.uturn.backward", 18.0, 11.0, 2u8, .Color { color: ui.Color.with_alpha(l.quiet, 0.55) })
+        }
+    }
+}
+
+priv fn diff_row_gutter(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, layout: vena.DiffLayout, i: u64) {
+    if diff_gutter(diff) <= 0.0 { return }
+    v.stack("gutter", ui.Box { w: .Fixed(22.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let hunk = diff.hunk_at(layout, i)
+        if hunk is .Some(h) { diff_revert_button(mut v, l, h) }
+        else { v.spacer("none", .Fixed(1.0), .Fixed(1.0)) }
+    }
+}
+
+priv fn diff_div_input(e: ui.InputEvent, gripping: bool, hot: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => if gripping || hot { .Pass } else { .Send(.DiffHot(true)) },
+        .Leave => if !gripping && hot { .Send(.DiffHot(false)) } else { .Pass },
+        _ => .Pass,
+    }
+}
+
+priv fn diff_side_row(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, i: u64, p: vena.Pane) {
+    let row = diff.rows[i]
+    let (left_w, right_w) = diff_split_widths(diff, p.w)
+    let fit_l = std.num.max((left_w - vena.DIFF_NUM_W - 8.0) / p.cw, 1.0).to_u64()
+    let fit_r = std.num.max((right_w - vena.DIFF_NUM_W - 8.0) / p.cw, 1.0).to_u64()
+    let skip_l = (diff.old_left / p.cw).to_u64()
+    let skip_r = (diff.new_left / p.cw).to_u64()
+    let hot = diff.hot && !diff.grip
+    v.row_ix(i, ui.Box { h: .Fixed(vena.LINE_H) }) { mut v =>
+        diff_cell(mut v, l, "l", diff, true, row.old, left_w, skip_l, fit_l)
+        v.stack("div", ui.Box { w: .Fixed(7.0), h: .Fill }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.spacer("s", .Fixed(if diff.grip || hot { 2.5 } else { 3.0 }), .Fill)
+                let width = if diff.grip || hot { 2.0 } else { 1.0 }
+                v.rect("r", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(if diff.grip || hot { l.accent } else { l.edge }), radius: 1.0 }) })
+            }
+            v.on_input({ move e => diff_div_input(e, diff.grip, hot) })
+            v.on_drag({ ev: ui.DragEvent => match ev.kind {
+                .Start => Option<Msg>.Some(Msg.DiffGrip(true)),
+                .Move => Option<Msg>.Some(Msg.DiffDrag(ev.dx)),
+                .End | .Cancel => Option<Msg>.Some(Msg.DiffGrip(false)),
+            } })
+        }
+        diff_cell(mut v, l, "r", diff, false, row.new, right_w, skip_r, fit_r)
+        diff_row_gutter(mut v, l, diff, .SideBySide, i)
+    }
+}
+
+priv fn diff_inline_row(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, i: u64, p: vena.Pane) {
+    let row = diff.inline[i]
+    let skip = (diff.left / p.cw).to_u64()
+    let tone: vena.DiffTone = if row.old.present && row.old.tone != .Same { row.old.tone }
+        else if row.new.present && row.new.tone != .Same { row.new.tone }
+        else { .Same }
+    let bg = diff_bg(l, tone, true)
+    let content = if row.old.present { diff.old_line(row.old.line) }
+        else if row.new.present { diff.new_line(row.new.line) } else { "" }
+    let old_no = if row.old.present { "${row.old.line + 1}" } else { "" }
+    let new_no = if row.new.present { "${row.new.line + 1}" } else { "" }
+    let sign = match tone { .Removed => "-", .Added => "+", .Same => "" }
+    let w = diff_row_w(p.w)
+    let inner_w = diff_content_w(diff, p.w)
+    let fit = std.num.max((inner_w - 2.0 * vena.DIFF_NUM_W - 6.0 - vena.DIFF_SIGN_W) / p.cw, 1.0).to_u64()
+    v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(vena.LINE_H), style: v.style(ui.Style { bg: .Some(bg) }) }) { mut v =>
+        v.row("in", ui.Box { w: .Fixed(inner_w), h: .Fill }) { mut v =>
+            diff_num(mut v, l, "on", old_no)
+            diff_num(mut v, l, "nn", new_no)
+            v.spacer("gap", .Fixed(6.0), .Fill)
+            let ss = v.style(ui.Style {
+                color: .Some(match tone { .Removed => l.bad, .Added => l.good, .Same => l.faint }),
+                font: code_font(), skip_text_measure: true, pad: ui.Insets.xy(4.0, 0.0)
+            })
+            v.text_box("s", sign, .Fixed(vena.DIFF_SIGN_W), .Fixed(vena.LINE_H), ss)
+            diff_body_text(mut v, l, content, true, skip, fit)
+        }
+        diff_row_gutter(mut v, l, diff, .Inline, i)
+    }
+}
+
+priv fn diff_input(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dx, dy, .. } => if e.mods.shift { .Send(.DiffWheel(dy, 0.0, e.x)) } else { .Send(.DiffWheel(dx, dy, e.x)) },
+        .Key { key, .. } => match key {
+            .Up | .Down | .Left | .Right | .PageUp | .PageDown | .Home | .End => .Send(.DiffKey(key)),
+            _ => .Pass,
+        },
+        _ => .Pass,
+    }
+}
+
+priv fn diff_hbar(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, p: vena.Pane, pane: vena.DiffPane, key: str, w: f32) {
+    let max_left = diff_max_left(diff, p, pane)
+    if max_left <= 0.0 {
+        v.spacer(key, .Fixed(w), .Fill)
+        return
+    }
+    let visible = diff_text_w(diff, p, pane)
+    let total = std.num.max(diff.cols.to_f32() * p.cw, visible + max_left)
+    let thumb_w = std.num.max(w * (visible / total), 28.0)
+    let x = diff_left_of(diff, pane) / max_left * (w - thumb_w)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(l.here) }) }) { mut v =>
+        v.row("thumbrow", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("x", .Fixed(std.num.clamp(x, 0.0, w - thumb_w)), .Fill)
+            v.rect("thumb", ui.Box { w: .Fixed(thumb_w), h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.ink, if diff.active == pane && diff.layout == .SideBySide { 0.24 } else { 0.15 })), radius: 4.0 }) })
+        }
+        v.on_drag({ ev: ui.DragEvent => match ev.kind {
+            .End | .Cancel => Option<Msg>.None,
+            _ => Option<Msg>.Some(Msg.DiffScrollTo(ev.ratio_x(), pane)),
+        } })
+    }
+}
+
+priv fn diff_scrollbars(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, p: vena.Pane) {
+    let row_w = diff_row_w(p.w)
+    if diff.layout == .SideBySide {
+        let (left_w, right_w) = diff_split_widths(diff, p.w)
+        let left_ok = diff_max_left(diff, p, .Left) > 0.0
+        let right_ok = diff_max_left(diff, p, .Right) > 0.0
+        if !left_ok && !right_ok { return }
+        v.col("hbars", ui.Box { w: .Fixed(row_w), h: .Fill }) { mut v =>
+            v.space()
+            v.row("pair", ui.Box { h: .Fixed(10.0), w: .Fill, gap: 0.0 }) { mut v =>
+                diff_hbar(mut v, l, diff, p, .Left, "hl", left_w)
+                v.spacer("gap", .Fixed(7.0), .Fill)
+                diff_hbar(mut v, l, diff, p, .Right, "hr", right_w)
+            }
+        }
+    } else {
+        if diff_max_left(diff, p, .Left) <= 0.0 { return }
+        let inner_w = diff_content_w(diff, p.w)
+        v.col("hbars", ui.Box { w: .Fixed(row_w), h: .Fill }) { mut v =>
+            v.space()
+            v.row("one", ui.Box { h: .Fixed(10.0), w: .Fill }) { mut v =>
+                diff_hbar(mut v, l, diff, p, .Left, "hi", inner_w)
+            }
+        }
+    }
+}
+
+priv fn diff_pane(s: App, mut v: ui.View<Msg>, d: Doc, p: vena.Pane) {
+    let .Some(diff) = d.diff else { return }
+    let l = s.look
+    let split = diff.layout == .SideBySide
+    let count = diff.count(diff.layout)
+    let body_h = std.num.max(p.h - vena.DIFF_HEAD_H, 1.0)
+    let top = diff.top
+    let first = if count == 0 { 0 } else { std.num.min((top / vena.LINE_H).to_u64(), count - 1) }
+    let end = std.num.min(first + (body_h / vena.LINE_H).to_u64() + 2, count)
+    v.stack("code", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(l.back), clip_children: true }) }) { mut v =>
+        v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("diffbar", ui.Box { h: .Fixed(vena.DIFF_HEAD_H), gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
+                v.text("old", diff.old_label, words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
+                v.system_symbol("arrow", "arrow.right", 12.0, 8.0, 1u8, .Color { color: l.faint })
+                v.text("new", diff.new_label, words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
+                v.text("add", "+${diff.added}", words(mut v, l.good, 11.5, ui.FACE_SEMIBOLD))
+                v.text("del", "-${diff.removed}", words(mut v, l.bad, 11.5, ui.FACE_SEMIBOLD))
+                v.space()
+                if diff.kind == .Working {
+                    mark(mut v, l, "revert", "Revert file", "arrow.uturn.backward", false, .DiffRevert)
+                    mark(mut v, l, "stage", "Stage file", "plus", false, .DiffStage)
+                } else if diff.kind == .Staged {
+                    mark(mut v, l, "unstage", "Unstage file", "minus", false, .DiffStage)
+                }
+                diff_choice(mut v, l, "side", "Side by Side", split, .DiffMode(.SideBySide))
+                diff_choice(mut v, l, "inline", "Inline", !split, .DiffMode(.Inline))
+                mark(mut v, l, "prev", "Previous change", "chevron.up", false, .DiffChange(.Previous))
+                mark(mut v, l, "next", "Next change", "chevron.down", false, .DiffChange(.Next))
+            }
+            v.stack("body", ui.Box { h: .Fill }) { mut v =>
+                if count == 0 {
+                    v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("t", "No changes", words(mut v, l.quiet, 12.5, ui.FACE_REGULAR))
+                    }
+                } else {
+                    let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * vena.LINE_H - top, sticky: .None, count }
+                    v.list("rows", ui.Box.fill(), at) { mut v =>
+                        for i in first..end {
+                            if split { diff_side_row(mut v, l, diff, i, p) }
+                            else { diff_inline_row(mut v, l, diff, i, p) }
+                        }
+                    }
+                    let tall = count.to_f32() * vena.LINE_H
+                    if tall > body_h {
+                        let size = std.num.max(body_h * body_h / tall, 28.0)
+                        let y = top / (tall - body_h) * (body_h - size)
+                        v.row("bar", ui.Box { h: .Fill }) { mut v =>
+                            v.space()
+                            v.col("track", ui.Box { w: .Fixed(9.0), h: .Fill }) { mut v =>
+                                v.spacer("y", .Fixed(1.0), .Fixed(std.num.clamp(y, 0.0, body_h - size)))
+                                v.rect("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(size), style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.ink, 0.12)), radius: 3.0 }) })
+                            }
+                        }
+                    }
+                    diff_scrollbars(mut v, l, diff, p)
+                }
+            }
+        }
+    }
+    v.on_input({ move e => diff_input(move e) })
+}
