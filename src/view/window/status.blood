@@ -26,7 +26,7 @@ priv fn status(s: App, mut v: ui.View<Msg>) {
         let row = d.code.row_of(d.code.caret)
         if !bad.is_empty() {
             v.row("bad", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
-                v.on_click(.Do(.NextProblem))
+                v.on_click(.Do(.ShowProblems))
                 v.text("n", if bad.len() == 1 { "1 problem" } else { "${bad.len()} problems" }, words(mut v, s.look.bad, 11.5, ui.FACE_MEDIUM))
             }
         }

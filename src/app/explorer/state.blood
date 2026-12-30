@@ -55,13 +55,14 @@ fn App.sifting(s: App) -> bool { !s.files.sift.is_empty() }
 
 fn App.row_count(s: App) -> u64 {
     if s.side is .Search { return s.search.hits.len() }
+    if s.side is .Problems { return if s.places is .Some(places) { places.list.len() } else { s.problem_rows.len() } }
     if s.sifting() { return s.files.sifted.len() }
     s.tree.nodes.len() + (if s.make_row() is .Some(_) { 1 } else { 0 })
 }
 
 /// The path that a row shows.
 fn App.row_path(s: App, i: u64) -> Option<str> {
-    if i >= s.row_count() { return .None }
+    if s.side is .Problems || i >= s.row_count() { return .None }
     if s.sifting() { return .Some(vena.join(s.folder, s.files.sifted[i])) }
     if s.row(i) is .Node(k) { .Some(s.tree.nodes[k].path.clone()) } else { .None }
 }
@@ -92,7 +93,11 @@ fn App.bring(mut s: App, path: str) {
 /// Scrolls the list by some points, as far as it goes.
 fn App.scroll_side(mut s: App, dy: f32) {
     let most = std.num.max(s.row_count().to_f32() * ROW_H + SIDE_END - s.lay(s.win).rows_h, 0.0)
-    if s.side is .Files { s.slide = std.num.clamp(s.slide + dy, 0.0, most) } else { s.slid = std.num.clamp(s.slid + dy, 0.0, most) }
+    match s.side {
+        .Files => s.slide = std.num.clamp(s.slide + dy, 0.0, most)
+        .Search => s.slid = std.num.clamp(s.slid + dy, 0.0, most)
+        .Problems => s.problem_top = std.num.clamp(s.problem_top + dy, 0.0, most)
+    }
 }
 
 fn App.filter(mut s: App, text: str) {

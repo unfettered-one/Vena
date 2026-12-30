@@ -91,6 +91,8 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'G' }, more, .Next(false))
     v.key(.Char { ch: 'e' }, more, .Do(.ShowFiles))
     v.key(.Char { ch: 'E' }, more, .Do(.ShowFiles))
+    v.key(.Char { ch: 'm' }, more, .Do(.ShowProblems))
+    v.key(.Char { ch: 'M' }, more, .Do(.ShowProblems))
     v.key(.Char { ch: 'j' }, more, .Do(.NewTerm))
     v.key(.Char { ch: 'J' }, more, .Do(.NewTerm))
     v.key(.Char { ch: ']' }, more, .Do(.NextTab))

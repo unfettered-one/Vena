@@ -1,0 +1,219 @@
+/// Measures the bundled app from outside its process.
+namespace vena_validate
+
+const BYTES_PER_MB: u64 = 1_000_000
+const NS_PER_MS: u64 = 1_000_000
+const NS_PER_SECOND: f64 = 1_000_000_000.0
+const BUNDLE_MB: u64 = 10
+const START_MS: u64 = 1000
+const FOOTPRINT_MB: u64 = 100
+const IDLE_PERCENT: f64 = 3.0
+const TYPE_MS: f64 = 4.0
+const START_TRIALS: u64 = 3
+const WINDOW_TIMEOUT_MS: u64 = 5000
+const WINDOW_POLL_MS: i64 = 10
+const SETTLE_MS: i64 = 4000
+const IDLE_SAMPLE_MS: i64 = 5000
+const SMALL_FILES: u64 = 300
+const SOURCE_LINES: u64 = 20_000
+const TYPED_CHARS: u64 = 200
+const TYPING_TEXT: str = "abcdefghij"
+
+const ON_SCREEN_WITHOUT_DESKTOP: u32 = 0x11
+const CF_ASCII: u32 = 0x0600
+const CF_SINT32: i64 = 3
+
+extern service MacWindows {
+    fn windows(options: u32, relative: u32) -> Option<CFRef> = "CGWindowListCopyWindowInfo"
+    fn count(array: CFRef) -> i64 = "CFArrayGetCount"
+    fn at(array: CFRef, index: i64) -> CFRef = "CFArrayGetValueAtIndex"
+    fn string(allocator: Option<CFRef>, text: std.ffi.CStr, encoding: u32) -> Option<CFRef> = "CFStringCreateWithCString"
+    fn value(dict: CFRef, key: CFRef) -> Option<CFRef> = "CFDictionaryGetValue"
+    fn number(value: CFRef, kind: i64, mut out: i32) -> bool = "CFNumberGetValue"
+}
+
+fn bundle_bytes(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: u64 = 0
+    for entry in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, entry.name)
+        match entry.kind {
+            .Dir => bytes += bundle_bytes(path)?,
+            .File => bytes += std.sys.Fs.stat(path)?.len,
+            _ => {}
+        }
+    }
+    bytes
+}
+
+fn window_number(window: CFRef, key: CFRef, want: i32) -> bool needs { MacWindows } {
+    let .Some(value) = MacWindows.value(window, key) else { return false }
+    let number: i32 = 0
+    MacWindows.number(value, CF_SINT32, mut number) && number == want
+}
+
+fn has_window(pid: i32, owner: CFRef, layer: CFRef) -> bool needs { MacWindows, MacKeys } {
+    let .Some(windows) = MacWindows.windows(ON_SCREEN_WITHOUT_DESKTOP, 0) else { return false }
+    defer MacKeys.release(windows)
+    for i in 0i64..MacWindows.count(windows) {
+        let window = MacWindows.at(windows, i)
+        if window_number(window, owner, pid) && window_number(window, layer, 0) { return true }
+    }
+    false
+}
+
+fn window_time(pid: i32, start: u64) -> Option<u64> needs { MacWindows, MacKeys, std.sys.Clock } {
+    let .Some(owner) = MacWindows.string(.None, c"kCGWindowOwnerPID", CF_ASCII) else { return .None }
+    defer MacKeys.release(owner)
+    let .Some(layer) = MacWindows.string(.None, c"kCGWindowLayer", CF_ASCII) else { return .None }
+    defer MacKeys.release(layer)
+    while std.sys.Clock.now() - start < WINDOW_TIMEOUT_MS * NS_PER_MS {
+        if has_window(pid, owner, layer) { return .Some(std.sys.Clock.now() - start) }
+        wait(WINDOW_POLL_MS)
+    }
+    .None
+}
+
+fn startup_trial(p: Spot) -> Option<u64> needs { MacWindows, MacKeys, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let child = p.start([], 0)?
+    defer std.sys.IoChild.abort(move child)
+    window_time(child.pid().to_i32(), start)
+}
+
+fn startup_limit(mut r: Report, p: Spot) needs { MacWindows, MacKeys, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let best: Option<u64> = .None
+    let seen: u64 = 0
+    for _ in 0..START_TRIALS {
+        let sample = startup_trial(p) ?? .None
+        if sample is .Some(ns) {
+            seen += 1
+            best = .Some(std.num.min(best ?? ns, ns))
+        }
+    }
+    if best is .Some(ns) {
+        let ms = std.text.fmt_f64_fixed(ns.to_f64() / NS_PER_MS.to_f64(), 2)
+        let why = "      Only $seen of $START_TRIALS launches showed a Vena window."
+        r.add("startup: $ms ms (best of $START_TRIALS, limit $START_MS ms)", seen == START_TRIALS && ns <= START_MS * NS_PER_MS, if seen == START_TRIALS { "" } else { why })
+    } else {
+        r.add("startup: no measurement", false, "      No Vena window appeared in $WINDOW_TIMEOUT_MS ms on any launch.")
+    }
+}
+
+fn footprint(pid: u64) -> Result<u64, str> needs { std.sys.Process } {
+    let text = match run(["/usr/bin/footprint", "--noCategories", "-f", "bytes", "-p", "$pid"], ".") {
+        .Ok(text) => text,
+        .Err(why) => return .Err(tail(why))
+    }
+    for line in text.lines() {
+        let parts = line.split("Footprint:")
+        if parts.len() != 2 { continue }
+        let fields = std.text.split_whitespace(parts[1])
+        if fields.len() < 2 || fields[1] != "B" { continue }
+        let bytes = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        return .Ok(bytes)
+    }
+    .Err("      Couldn't read the byte count from /usr/bin/footprint:\n${tail(text)}")
+}
+
+fn footprint_limit(mut r: Report, pid: u64) needs { std.sys.Process, std.sys.Stdio } {
+    match footprint(pid) {
+        .Ok(bytes) => {
+            let mb = std.text.fmt_f64_fixed(bytes.to_f64() / BYTES_PER_MB.to_f64(), 2)
+            r.add("physical footprint: $mb MB (limit $FOOTPRINT_MB MB)", bytes <= FOOTPRINT_MB * BYTES_PER_MB)
+        }
+        .Err(why) => r.add("physical footprint: no measurement", false, why)
+    }
+}
+
+fn cpu_seconds(pid: u64) -> Option<f64> needs { std.sys.Process } {
+    let .Ok(text) = run(["/bin/ps", "-o", "time=", "-p", "$pid"], ".") else { return .None }
+    let total: f64 = 0.0
+    for part in text.trim().split(":") {
+        let n = std.num.parse_f64(part) catch { std.Malformed { .. } => return .None }
+        total = total * 60.0 + n
+    }
+    .Some(total)
+}
+
+fn idle_limit(mut r: Report, pid: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let start = std.sys.Clock.now()
+    let before = cpu_seconds(pid)
+    wait(IDLE_SAMPLE_MS)
+    let after = cpu_seconds(pid)
+    let seconds = (std.sys.Clock.now() - start).to_f64() / NS_PER_SECOND
+    if before is .Some(a) && after is .Some(b) && b >= a {
+        let percent = 100.0 * (b - a) / seconds
+        let shown = std.text.fmt_f64_fixed(percent, 2)
+        r.add("idle CPU: $shown% of one core (limit < $IDLE_PERCENT%)", percent < IDLE_PERCENT)
+    } else {
+        r.add("idle CPU: no measurement", false, "      ps did not report Vena's CPU time for both samples.")
+    }
+}
+
+fn typing_limit(mut r: Report, pid: u64, file: str, source: str) needs { MacKeys, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let text = TYPING_TEXT.repeat(TYPED_CHARS / TYPING_TEXT.len())
+    let before = cpu_seconds(pid)
+    types(pid, text)
+    press(pid, KEY_S, CMD)
+    let saved = holds(file, text) && read(file) == "$source$text"
+    let after = cpu_seconds(pid)
+    if before is .Some(a) && after is .Some(b) && b >= a {
+        let ms = (b - a) * 1000.0 / text.len().to_f64()
+        let shown = std.text.fmt_f64_fixed(ms, 2)
+        r.add("typing: $shown ms CPU/character (limit < $TYPE_MS ms)", saved && ms < TYPE_MS, if saved { "" } else { ACCESSIBILITY_HINT })
+    } else {
+        r.add("typing: no CPU measurement", false, if saved { "      ps did not report Vena's CPU time for both samples." } else { ACCESSIBILITY_HINT })
+    }
+}
+
+/// Restores the project and file together, with the caret at the end of the source.
+fn make_workload(p: Spot) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(p.folder)?
+    std.sys.Fs.make_dir_all(p.home)?
+    for i in 0..SMALL_FILES { std.sys.write_text("${p.folder}/note-$i.txt", "note $i\n")? }
+    let rows = "// A line in the large source file.\n".repeat(SOURCE_LINES - 3)
+    let source = "namespace limits\npub fn main() -> u8 { 0 }\n$rows// "
+    std.sys.write_text(p.file, source)?
+    let folder = std.json.encode(p.folder)
+    let file = std.json.encode(p.file)
+    std.sys.write_text("${p.home}/session.json", "{\"folder\":$folder,\"files\":[{\"path\":$file,\"caret\":${source.len()}}]}")?
+    source
+}
+
+fn workload_limits(mut r: Report, p: Spot) needs { MacWindows, MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let source = make_workload(p)?
+    let child = p.start([], 0)?
+    defer std.sys.IoChild.abort(move child)
+    let pid = child.pid().to_u64()
+    if window_time(pid.to_i32(), std.sys.Clock.now()) is .None {
+        r.add("large project window: no measurement", false)
+        return
+    }
+    wait(SETTLE_MS)
+    footprint_limit(mut r, pid)
+    idle_limit(mut r, pid)
+    typing_limit(mut r, pid, p.file, source)
+}
+
+fn limit_checks(mut r: Report, app: str) needs { MacWindows, MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let bundle = std.text.strip_suffix(app, "/Contents/MacOS/Vena") ?? app.clone()
+    let size: Option<u64> = try bundle_bytes(bundle)
+    if size is .Some(bytes) {
+        let mb = std.text.fmt_f64_fixed(bytes.to_f64() / BYTES_PER_MB.to_f64(), 2)
+        r.add("bundle size: $mb MB (limit $BUNDLE_MB MB)", bytes <= BUNDLE_MB * BYTES_PER_MB)
+    } else {
+        r.add("bundle size: no measurement", false, "      Couldn't read the app bundle at $bundle.")
+    }
+    std.sys.Stdio.eprintln("----  Vena opens again for the limits checks. Leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-limits") catch {
+        std.sys.IoError { .. } => {
+            r.add("temporary folder for limits", false)
+            return
+        }
+    }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    let p = Spot { app: app.clone(), home: "$at/home", folder: "$at/project", file: "$at/project/large.blood" }
+    startup_limit(mut r, p)
+    workload_limits(mut r, p) catch { std.sys.IoError { .. } => r.add("large project for limits", false) }
+}

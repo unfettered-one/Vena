@@ -1,0 +1,58 @@
+namespace vena.app
+
+fn App.set_problems(mut s: App, move path: str, move list: Vec<vena.Problem>) {
+    if s.problems.get_view(path) is .Some(old) && old == list { return }
+    if list.is_empty() {
+        if s.problems.remove(path) is .None { return }
+    } else { s.problems.insert(move path, move list) }
+    s.refresh_problems()
+}
+
+fn App.refresh_problems(mut s: App) {
+    let rows: Vec<vena.Problem> = []
+    for path in s.problems.keys_view() {
+        if s.problems.get_view(path) is .Some(list) {
+            for p in list { rows.push(p.clone()) }
+        }
+    }
+    rows.sort_by({ a, b =>
+        std.text.cmp(a.path, b.path).then_with() {
+            std.Ord.cmp((a.row, problem_rank(a.level), a.col), (b.row, problem_rank(b.level), b.col))
+        }
+    })
+    s.problem_count = problem_count(rows)
+    s.problem_rows = move rows
+    if s.side is .Problems { s.scroll_side(0.0) }
+}
+
+priv fn problem_rank(level: vena.Level) -> u64 {
+    match level { .Error => 0, .Warning => 1, .Info | .Hint => 2 }
+}
+
+priv fn problem_count(rows: Vec<vena.Problem>) -> str {
+    if rows.is_empty() { return "No problems" }
+    let counts: [u64; 4] = [0, 0, 0, 0]
+    for p in rows {
+        let i: u64 = match p.level { .Error => 0, .Warning => 1, .Info => 2, .Hint => 3 }
+        counts[i] += 1
+    }
+    let parts: Vec<str> = []
+    for (i, one, many) in [(0u64, "error", "errors"), (1u64, "warning", "warnings"), (2u64, "info", "infos"), (3u64, "hint", "hints")] {
+        let n = counts[i]
+        if n > 0 { parts.push("$n ${if n == 1 { one } else { many }}") }
+    }
+    std.text.join(parts, ", ")
+}
+
+pub fn App.show_places(mut s: App, title: str, move list: Vec<vena.Place>) {
+    s.places = .Some(Places { title: title.clone(), list: move list })
+    s.problem_top = 0.0
+    s.side = .Problems
+    s.side_on = true
+}
+
+fn App.problem_place(s: App, i: u64) -> vena.Place {
+    if s.places is .Some(places) { return places.list[i].clone() }
+    let p = s.problem_rows[i]
+    vena.Place { path: p.path.clone(), row: p.row, col: p.col }
+}

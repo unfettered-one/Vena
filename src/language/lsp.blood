@@ -3,6 +3,7 @@ namespace vena
 @derive(Copy, Eq)
 pub enum Level { Error, Warning, Info, Hint }
 
+@derive(Eq)
 pub struct Problem {
     pub path: str,
     pub row: u64,
@@ -42,7 +43,10 @@ pub linear struct Lsp {
 }
 
 @derive(Copy)
-priv struct LspOptions { utf8: bool, incremental: bool, save_text: bool }
+priv struct LspOptions { utf8: bool, sync: LspSync, save_text: bool }
+
+@derive(Copy)
+priv enum LspSync { None, Full, Incremental }
 
 @derive(Copy)
 priv enum LspPhase { Starting, Running(LspOptions), Ended }
@@ -50,10 +54,13 @@ priv enum LspPhase { Starting, Running(LspOptions), Ended }
 priv struct LspFrames { bytes: std.bytes.Bytes, at: u64, length: Option<u64> }
 priv enum LspFrame { Waiting, Broken, Body(Vec<u8>) }
 
-priv struct LspDoc { path: str, text: str, starts: Vec<u64>, version: u64 }
+priv struct LspDoc { path: str, language: str, text: str, starts: Vec<u64>, version: u64 }
 
 @derive(Copy)
 priv struct LspPoint { row: u64, bytes: u64, units: u64 }
+
+@derive(Copy)
+priv struct LspEdit { start: LspPoint, end: LspPoint, from: u64, to: u64 }
 
 @derive(Copy)
 priv enum LspKind { Completion, Definition, Hover }
@@ -62,21 +69,18 @@ priv struct LspQuery { kind: LspKind, key: str, version: u64 }
 
 priv enum LspMessage {
     Notice(str),
-    Change { uri: str, version: u64, text: str, old_end: LspPoint },
-    Save { uri: str, text: str },
     Query { id: u64, uri: str, point: LspPoint },
 }
 
 pub fn server_for(lang: str) -> Option<Vec<str>> {
-    match lang {
-        "blood" => .Some(["blood", "lsp", "--stdio"]),
-        "ts" | "typescript" | "tsx" | "js" | "javascript" | "jsx" => .Some(["typescript-language-server", "--stdio"]),
-        "python" => .Some(["pyright-langserver", "--stdio"]),
-        "rust" => .Some(["rust-analyzer"]),
-        "go" => .Some(["gopls"]),
-        "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" | "objective-c" | "objective-cpp" => .Some(["clangd"]),
-        _ => .None,
+    let id = lsp_language_id(lang, "")
+    match id {
+        "blood" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python" | "rust" | "go"
+        | "c" | "cpp" | "objective-c" | "objective-cpp" => {},
+        _ => return .None,
     }
+    let .Some(i) = language(id) else { return .None }
+    LANGUAGES[i].servers.get_cloned(0)
 }
 
 pub fn Lsp.start(words: [str], folder: str) -> Lsp needs { std.sys.Process } fails { std.sys.IoError } {
@@ -101,9 +105,56 @@ pub fn Lsp.start(words: [str], folder: str) -> Lsp needs { std.sys.Process } fai
     }
 }
 
+/// Windows pipe writes can block, so only try a graceful shutdown on POSIX.
 pub fn Lsp.stop(move l: Lsp) needs { std.sys.Process } {
+    if l.phase is .Running(_) && !(std.os.target() is .Windows) {
+        lsp_shutdown(mut l) catch { std.sys.IoError { .. } => l.child.close_stdin() }
+    }
     let Lsp { child, .. } = move l
     child.abort()
+}
+
+priv fn lsp_shutdown(mut l: Lsp) needs { std.sys.Process } fails { std.sys.IoError } {
+    l.queue.clear()
+    let id = lsp_next(mut l)
+    l.control.push_back(lsp_call("$id", "shutdown", ""))
+    lsp_stop_io(mut l, 40, id)?
+    l.control.push_back(lsp_call("", "exit", ""))
+    lsp_stop_io(mut l, 10, 0)?
+    l.child.close_stdin()
+    let _ = l.child.wait_within(50_000_000)?
+}
+
+priv fn lsp_stop_io(mut l: Lsp, steps: u64, reply: u64) fails { std.sys.IoError } {
+    for _ in 0..steps {
+        let write = try lsp_write(mut l)
+        if write is .Err(err) && !(err.kind is .WouldBlock) { fail err }
+        if reply == 0 && l.written == l.output.len() && l.control.is_empty() { return }
+        match lsp_frame(mut l.input) {
+            .Body(body) => {
+                let msg = std.json.Cursor.new(body)
+                if (lsp_stop_reply(mut l, msg, reply) ?? false) { return }
+            },
+            .Broken => return,
+            .Waiting => {
+                l.input.bytes.consume(l.input.at)
+                l.input.at = 0
+                let n = l.child.read_stdout_within(mut l.input.bytes, 5_000_000) catch {
+                    std.sys.IoError { kind, .. } if kind is .TimedOut || kind is .WouldBlock => continue,
+                    e => fail e,
+                }
+                if n == 0 { return }
+            },
+        }
+    }
+}
+
+priv fn lsp_stop_reply(mut l: Lsp, msg: std.json.Cursor, reply: u64) -> bool fails { std.json.Bad } {
+    if msg.opt_str("method")? is .Some(method) {
+        lsp_server_request(mut l, msg, method)?
+        return false
+    }
+    reply != 0 && msg.u64_or("id", 0)? == reply
 }
 
 pub fn Lsp.opened(mut l: Lsp, path: str, lang: str, text: str) {
@@ -111,33 +162,51 @@ pub fn Lsp.opened(mut l: Lsp, path: str, lang: str, text: str) {
     let key = lsp_key(l.folder, path)
     if l.docs.contains(key) { return }
     let version = lsp_next(mut l)
-    let uri = std.json.encode(lsp_uri(key))
-    let language = std.json.encode(lsp_language_id(lang, path))
-    let params = "{\"textDocument\":{\"uri\":$uri,\"languageId\":$language,\"version\":$version,\"text\":${std.json.encode(text)}}}"
-    l.queue.push_back(.Notice(lsp_call("", "textDocument/didOpen", params)))
-    l.docs.insert(move key, lsp_doc(path, text, version))
+    let doc = lsp_doc(path, lsp_language_id(lang, path), text, version)
+    if l.phase is .Running(_) { l.queue.push_back(.Notice(lsp_open(key, doc))) }
+    l.docs.insert(move key, move doc)
 }
 
 pub fn Lsp.changed(mut l: Lsp, path: str, text: str) {
     if l.phase is .Ended { return }
     let key = lsp_key(l.folder, path)
-    let .Some(old) = l.docs.remove(key) else { return }
-    let old_end = lsp_point(old, old.starts.len() - 1, std.u64.MAX)
+    let .Some(old) = l.docs.get_view(key) else { return }
+    if old.text == text { return }
     let version = lsp_next(mut l)
-    l.queue.push_back(.Change { uri: lsp_uri(key), version, text: text.clone(), old_end })
-    l.docs.insert(move key, lsp_doc(old.path, text, version))
+    let row: u64 = 0
+    if l.phase is .Running(opts) {
+        match opts.sync {
+            .None => (),
+            .Full => l.queue.push_back(.Notice(lsp_change(key, version, text, ""))),
+            .Incremental => {
+                let edit = lsp_edit(old, text)
+                row = edit.start.row
+                l.queue.push_back(.Notice(lsp_delta(key, version, edit, text[edit.from..edit.to], opts.utf8)))
+            },
+        }
+    }
+    let _ = l.docs.modify(key) { doc =>
+        doc.starts.truncate(row + 1)
+        lsp_add_lines(mut doc.starts, text, doc.starts[row])
+        doc.text = text.clone()
+        doc.version = version
+    }
 }
 
 pub fn Lsp.saved(mut l: Lsp, path: str) {
-    if l.phase is .Ended { return }
+    let .Running(opts) = l.phase else { return }
     let key = lsp_key(l.folder, path)
     let .Some(doc) = l.docs.get_view(key) else { return }
-    l.queue.push_back(.Save { uri: lsp_uri(key), text: doc.text.clone() })
+    l.queue.push_back(.Notice(lsp_save(key, opts.save_text, doc.text)))
 }
 
 pub fn Lsp.closed(mut l: Lsp, path: str) {
     if l.phase is .Ended { return }
     let key = lsp_key(l.folder, path)
+    if l.phase is .Starting {
+        let _ = l.docs.shift_remove(key)
+        return
+    }
     if l.docs.remove(key) is .None { return }
     let ident = lsp_ident(lsp_uri(key))
     l.queue.push_back(.Notice(lsp_call("", "textDocument/didClose", "{\"textDocument\":$ident}")))
@@ -180,11 +249,15 @@ priv fn lsp_ask(mut l: Lsp, kind: LspKind, path: str, row: u64, col: u64) -> u64
 
 priv fn lsp_options(caps: std.json.Cursor) -> LspOptions {
     let utf8 = (caps.str_or("positionEncoding", "utf-16") ?? "utf-16") == "utf-8"
-    let sync = caps.field("textDocumentSync") catch { std.json.Bad { .. } => return LspOptions { utf8, incremental: false, save_text: false } }
-    let change = try { sync.field("change")?.as_u64()? } catch { std.json.Bad { .. } => 1 }
-    let incremental = (sync.as_u64() ?? change) == 2
-    let save_text = try { sync.field("save")?.bool_or("includeText", false)? } catch { std.json.Bad { .. } => false }
-    LspOptions { utf8, incremental, save_text }
+    let setting = caps.field("textDocumentSync") catch { std.json.Bad { .. } => return LspOptions { utf8, sync: .None, save_text: false } }
+    let change = try { setting.field("change")?.as_u64()? } catch { std.json.Bad { .. } => 0 }
+    let sync: LspSync = match setting.as_u64() ?? change {
+        1 => .Full,
+        2 => .Incremental,
+        _ => .None,
+    }
+    let save_text = try { setting.field("save")?.bool_or("includeText", false)? } catch { std.json.Bad { .. } => false }
+    LspOptions { utf8, sync, save_text }
 }
 
 priv fn lsp_language_id(lang: str, path: str) -> str {
@@ -237,14 +310,46 @@ priv fn lsp_path(uri: str) -> Option<str> {
     .Some(std.path.normalize_in(std.path.host_flavor(), path))
 }
 
-priv fn lsp_doc(path: str, text: str, version: u64) -> LspDoc {
+priv fn lsp_doc(path: str, language: str, text: str, version: u64) -> LspDoc {
     let starts: Vec<u64> = [0]
-    for i in 0..text.len() {
+    lsp_add_lines(mut starts, text, 0)
+    LspDoc { path: path.clone(), language: language.clone(), text: text.clone(), starts, version }
+}
+
+priv fn lsp_add_lines(mut starts: Vec<u64>, text: str, from: u64) {
+    for i in from..text.len() {
         if text.byte(i) == '\n' || (text.byte(i) == '\r' && (i + 1 == text.len() || text.byte(i + 1) != '\n')) {
             starts.push(i + 1)
         }
     }
-    LspDoc { path: path.clone(), text: text.clone(), starts, version }
+}
+
+priv fn lsp_boundary(text: str, at: u64) -> bool {
+    text.is_char_boundary(at) && !(at > 0 && at < text.len() && text.byte(at - 1) == '\r' && text.byte(at) == '\n')
+}
+
+priv fn lsp_edit(old: LspDoc, text: str) -> LspEdit {
+    let from: u64 = 0
+    let limit = std.num.min(old.text.len(), text.len())
+    while from < limit && old.text.byte(from) == text.byte(from) { from += 1 }
+    while !lsp_boundary(old.text, from) || !lsp_boundary(text, from) { from -= 1 }
+    let tail: u64 = 0
+    while tail < limit - from && old.text.byte(old.text.len() - tail - 1) == text.byte(text.len() - tail - 1) { tail += 1 }
+    while !lsp_boundary(old.text, old.text.len() - tail) || !lsp_boundary(text, text.len() - tail) { tail -= 1 }
+    LspEdit {
+        start: lsp_offset(old, from), end: lsp_offset(old, old.text.len() - tail),
+        from, to: text.len() - tail,
+    }
+}
+
+priv fn lsp_offset(doc: LspDoc, at: u64) -> LspPoint {
+    let lo: u64 = 0
+    let hi = doc.starts.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if doc.starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lsp_point(doc, lo, at - doc.starts[lo])
 }
 
 priv fn lsp_line(doc: LspDoc, row: u64) -> (u64, u64) {
@@ -298,7 +403,8 @@ priv fn lsp_position(pos: LspPoint, utf8: bool) -> str {
 
 priv fn lsp_call(id: str, method: str, params: str) -> str {
     let label = if id.is_empty() { "" } else { "\"id\":$id," }
-    "{\"jsonrpc\":\"2.0\",$label\"method\":\"$method\",\"params\":$params}"
+    let args = if params.is_empty() { "" } else { ",\"params\":$params" }
+    "{\"jsonrpc\":\"2.0\",$label\"method\":\"$method\"$args}"
 }
 
 priv fn lsp_ident(uri: str) -> str {
@@ -310,22 +416,34 @@ priv fn lsp_current(l: Lsp, query: LspQuery) -> bool {
     doc.version == query.version
 }
 
-priv fn lsp_message(l: Lsp, opts: LspOptions, msg: LspMessage) -> str {
-    match msg {
-        .Notice(body) => body.clone(),
-        .Change { uri, version, text, old_end } => {
-            let extent = if opts.incremental {
-                "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":${lsp_position(old_end, opts.utf8)}},"
-            } else { "" }
-            let params = "{\"textDocument\":{\"uri\":${std.json.encode(uri)},\"version\":$version},\"contentChanges\":[{$extent\"text\":${std.json.encode(text)}}]}"
-            lsp_call("", "textDocument/didChange", params)
-        },
-        .Save { uri, text } => {
-            let field = if opts.save_text { ",\"text\":${std.json.encode(text)}" } else { "" }
-            lsp_call("", "textDocument/didSave", "{\"textDocument\":${lsp_ident(uri)}$field}")
-        },
+priv fn lsp_open(key: str, doc: LspDoc) -> str {
+    let uri = std.json.encode(lsp_uri(key))
+    let language = std.json.encode(doc.language)
+    let params = "{\"textDocument\":{\"uri\":$uri,\"languageId\":$language,\"version\":${doc.version},\"text\":${std.json.encode(doc.text)}}}"
+    lsp_call("", "textDocument/didOpen", params)
+}
+
+priv fn lsp_change(key: str, version: u64, text: str, extent: str) -> str {
+    let doc = "{\"uri\":${std.json.encode(lsp_uri(key))},\"version\":$version}"
+    lsp_call("", "textDocument/didChange", "{\"textDocument\":$doc,\"contentChanges\":[{$extent\"text\":${std.json.encode(text)}}]}")
+}
+
+priv fn lsp_delta(key: str, version: u64, edit: LspEdit, text: str, utf8: bool) -> str {
+    let extent = "\"range\":{\"start\":${lsp_position(edit.start, utf8)},\"end\":${lsp_position(edit.end, utf8)}},"
+    lsp_change(key, version, text, extent)
+}
+
+priv fn lsp_save(key: str, include: bool, text: str) -> str {
+    let field = if include { ",\"text\":${std.json.encode(text)}" } else { "" }
+    lsp_call("", "textDocument/didSave", "{\"textDocument\":${lsp_ident(lsp_uri(key))}$field}")
+}
+
+priv fn lsp_message(l: Lsp, opts: LspOptions, move msg: LspMessage) -> str {
+    match move msg {
+        .Notice(body) => move body,
         .Query { id, uri, point } => {
             let .Some(q) = l.pending.get_view(id) else { return "" }
+            if !lsp_current(l, q) { return "" }
             let method = match q.kind {
                 .Completion => "textDocument/completion",
                 .Definition => "textDocument/definition",
@@ -428,7 +546,7 @@ priv fn lsp_write(mut l: Lsp) fails { std.sys.IoError } {
         else if l.phase is .Running(opts) {
             for _ in 0..32 {
                 let .Some(msg) = l.queue.pop_front() else { return }
-                body = lsp_message(l, opts, msg)
+                body = lsp_message(l, opts, move msg)
                 if !body.is_empty() { break }
             }
         }
@@ -447,10 +565,7 @@ priv fn lsp_receive(mut l: Lsp, body: [u8], mut news: Vec<LspNews>) {
 priv fn lsp_route(mut l: Lsp, msg: std.json.Cursor, mut news: Vec<LspNews>) fails { std.json.Bad } {
     let _ = msg.raw()?
     if msg.opt_str("method")? is .Some(method) {
-        if msg.get_field("id")? is .Some(id) {
-            let raw = std.text.from_utf8_lossy(id.raw()?)
-            l.control.push_back(lsp_answer(l.folder, raw, method, msg))
-        } else if method == "textDocument/publishDiagnostics" && l.phase is .Running(opts) {
+        if !lsp_server_request(mut l, msg, method)? && method == "textDocument/publishDiagnostics" && l.phase is .Running(opts) {
             lsp_problems(l, opts, msg.field("params")?, mut news)?
         }
         return
@@ -466,18 +581,33 @@ priv fn lsp_route(mut l: Lsp, msg: std.json.Cursor, mut news: Vec<LspNews>) fail
         let opts = lsp_options(caps)
         l.phase = .Running(opts)
         l.control.push_back(lsp_call("", "initialized", "{}"))
+        let keys = l.docs.keys_view()
+        for i in 0..keys.len {
+            let key = keys[keys.len - i - 1]
+            if l.docs.get_view(key) is .Some(doc) {
+                l.queue.push_front(.Notice(lsp_open(key, doc)))
+            }
+        }
         news.push(.Ready)
         return
     }
     let .Running(opts) = l.phase else { return }
     let .Some(query) = l.pending.remove(id) else { return }
     if !lsp_current(l, query) { return }
-    let result = msg.opt_field("result")? ?? std.json.Cursor.new(std.bytes.of_str("null"))
+    let result: Option<std.json.Cursor> = if msg.get_field("error")? is .Some(_) { .None } else { msg.opt_field("result")? }
+    let value = result ?? std.json.Cursor.new(std.bytes.of_str("null"))
     match query.kind {
-        .Completion => news.push(.Items { id, list: lsp_items(result) }),
-        .Definition => news.push(.Places { id, list: lsp_places(l, opts, result) }),
-        .Hover => news.push(.Hover { id, text: lsp_hover_text(result) }),
+        .Completion => news.push(.Items { id, list: lsp_items(value) }),
+        .Definition => news.push(.Places { id, list: lsp_places(l, opts, value) }),
+        .Hover => news.push(.Hover { id, text: lsp_hover_text(value) }),
     }
+}
+
+priv fn lsp_server_request(mut l: Lsp, msg: std.json.Cursor, method: str) -> bool fails { std.json.Bad } {
+    let .Some(id) = msg.get_field("id")? else { return false }
+    let raw = std.text.from_utf8_lossy(id.raw()?)
+    l.control.push_back(lsp_answer(l.folder, raw, method, msg))
+    true
 }
 
 priv fn lsp_answer(folder: str, id: str, method: str, msg: std.json.Cursor) -> str {

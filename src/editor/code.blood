@@ -8,6 +8,7 @@ pub const GUTTER: f32 = 56.0
 pub const PAD: f32 = 6.0
 priv const CODE_UNDO_BYTES: u64 = 33_554_432
 priv const CODE_LEX_ROWS: u64 = 64
+priv const CODE_LEX_BYTES: u64 = 20_000
 priv const CODE_PAIR_BYTES: u64 = 100_000
 
 @derive(Copy, Eq)
@@ -40,7 +41,7 @@ pub struct Code {
     priv redo: Vec<CodeStep> = []
     priv undo_bytes: u64 = 0
     priv lex_lang: str = ""
-    priv lexers: Vec<syntax.Lexer> = []
+    priv lexers: Vec<Lexer> = []
 }
 
 /// What a pane can be asked to do. Rows and columns come from the pointer and may be out of range.
@@ -364,7 +365,7 @@ priv fn Code.code_newline(mut c: Code) {
     let indent = c.text[start..code_indent_end(c.text, start, a)]
     let trimmed = c.text[start..a].trim()
     let last = if trimmed.is_empty() { 0u8 } else { trimmed.byte(trimmed.len() - 1) }
-    let more = last == '{' || last == '(' || last == '[' || (last == ':' && syntax.lang_from_name(c.lang) == .Python)
+    let more = last == '{' || last == '(' || last == '[' || (last == ':' && c.lang == "python")
     let begin = if more { "\n$indent${c.tab}" } else { "\n$indent" }
     let end = if a == b && a > start && b < c.text.len() && more && code_closer(c.text.byte(a - 1)) == c.text.byte(b)
         { "$begin\n$indent" } else { begin.clone() }
@@ -418,12 +419,8 @@ priv fn code_rebase(changes: [CodeDelta], at: u64) -> u64 {
 }
 
 priv fn Code.code_comment(mut c: Code) {
-    let mark = match syntax.lang_from_name(c.lang) {
-        .Python | .Shell | .Config => "#"
-        .Sql => "--"
-        .Blood | .Rust | .Swift | .Kotlin | .WebScript | .C | .Generic => "//"
-        _ => return
-    }
+    let mark = comment_of(c.lang)
+    if mark.is_empty() { return }
     let (first, last) = c.code_rows()
     let remove = for r in first..=last {
         let (a, b) = c.line(r)
@@ -634,33 +631,45 @@ priv fn Code.code_press(mut c: Code, key: ui.KeyIn, mods: ui.Mods, p: Pane) {
     }
 }
 
+/// Long lines stay plain and leave the lexer state unchanged.
+@inline
+pub fn Code.highlight(c: Code, row: u64, mut lexer: Lexer, mut spans: Vec<syntax.Span>) {
+    let (a, b) = c.line(row)
+    if b - a > CODE_LEX_BYTES {
+        spans.clear()
+        spans.push(syntax.Span { start: 0, end: b - a, tone: .Plain })
+        return
+    }
+    lexer.line(c.text[a..b], mut spans)
+}
+
 pub fn Code.warm(mut c: Code, end_row: u64) {
     if c.lex_lang != c.lang {
         c.lexers.clear()
         c.lex_lang = c.lang.clone()
     }
-    if c.lexers.is_empty() { c.lexers.push(syntax.start(c.lang)) }
-    let stop = std.num.min(end_row, c.starts.len() - 1) / CODE_LEX_ROWS * CODE_LEX_ROWS
-    let row = (c.lexers.len() - 1) * CODE_LEX_ROWS
-    let lexer = c.lexers[c.lexers.len() - 1]
+    if c.lexers.is_empty() { c.lexers.push(Lexer.start(c.lang)) }
+    let count = std.num.min(end_row, c.starts.len() - 1) / CODE_LEX_ROWS + 1
+    let cached = c.lexers.len()
+    if cached >= count { return }
+    c.lexers.reserve(count - cached)
+    let lexer = c.lexers[cached - 1]
     let spans: Vec<syntax.Span> = []
-    while row < stop {
-        let (a, b) = c.line(row)
-        syntax.lex_line(mut lexer, c.text[a..b], mut spans)
-        row += 1
-        if row % CODE_LEX_ROWS == 0 { c.lexers.push(lexer) }
+    for checkpoint in cached..count {
+        let start = (checkpoint - 1) * CODE_LEX_ROWS
+        for row in start..start + CODE_LEX_ROWS { c.highlight(row, mut lexer, mut spans) }
+        c.lexers.push(lexer)
     }
 }
 
-pub fn Code.lexer_at(c: Code, row: u64) -> syntax.Lexer {
+pub fn Code.lexer_at(c: Code, row: u64) -> Lexer {
     let stop = std.num.min(row, c.starts.len())
     let cached = c.lex_lang == c.lang && !c.lexers.is_empty()
     let cache = if cached { std.num.min(stop / CODE_LEX_ROWS, c.lexers.len() - 1) } else { 0u64 }
-    let lexer = if cached { c.lexers[cache] } else { syntax.start(c.lang) }
+    let lexer = if cached { c.lexers[cache] } else { Lexer.start(c.lang) }
     let spans: Vec<syntax.Span> = []
     for r in cache * CODE_LEX_ROWS..stop {
-        let (a, b) = c.line(r)
-        syntax.lex_line(mut lexer, c.text[a..b], mut spans)
+        c.highlight(r, mut lexer, mut spans)
     }
     lexer
 }
@@ -733,24 +742,6 @@ pub fn Code.replace(mut c: Code, spans: [(u64, u64)], text: str) {
     let last = changes[changes.len() - 1]
     let caret = last.after + last.new.len()
     c.code_edit(move changes, caret, caret, .None)
-}
-
-pub fn lang_of(path: str) -> str {
-    let name = std.text.ascii_lower_str(std.path.file_name_in(.Windows, path) ?? path)
-    match name {
-        ".bashrc" | ".bash_profile" | ".zshrc" | ".zprofile" | ".profile" => return "sh"
-        ".gitconfig" | ".editorconfig" => return "toml"
-        _ => {}
-    }
-    let ext = std.path.extension(name) ?? ""
-    match syntax.lang_from_name(ext) {
-        .Plain | .Generic => ""
-        .Rust => "rust"
-        .Python => "python"
-        .WebScript if ext == "mts" || ext == "cts" => "ts"
-        .WebScript if ext == "mjs" || ext == "cjs" => "js"
-        _ => ext
-    }
 }
 
 /// The part of `a..b` that shows in the columns `skip..skip + fit`: its text, the empty columns

@@ -2,6 +2,7 @@
 namespace vena_validate
 
 const SOURCE: str = "namespace demo\n\npub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n\npub fn main() -> u8 { 0 }\n"
+const ACCESSIBILITY_HINT: str = "      If no key arrived, allow your terminal under System Settings > Privacy & Security > Accessibility."
 
 fn wait(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
 
@@ -47,14 +48,14 @@ fn has_child(pid: u64, text: str) -> bool needs { std.sys.Process, std.sys.Clock
 
 struct Spot { app: str, home: str, folder: str, file: str }
 
-fn Spot.start(p: Spot, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+fn Spot.start(p: Spot, args: Vec<str>, settle_ms: i64 = 3000) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     // `env` turns into the app, so this child is the app itself.
     let words: Vec<str> = ["/usr/bin/env", "VENA_HOME=${p.home}", p.app.clone()]
     for a in args { words.push(a.clone()) }
     let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false
     })?
-    wait(3000)
+    if settle_ms > 0 { wait(settle_ms) }
     child
 }
 
@@ -92,7 +93,7 @@ fn first_use(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.C
     press(pid, KEY_S, CMD)
     let typed = "pub fn two() -> i64 { add(1, 1) }"
     let saved = holds(p.file, typed)
-    r.add("go to a file, type and save", saved, "      If no key arrived, allow your terminal under System Settings > Privacy & Security > Accessibility.")
+    r.add("go to a file, type and save", saved, ACCESSIBILITY_HINT)
     if !saved { return }
 
     r.add("the language server runs", has_child(pid, "lsp"))

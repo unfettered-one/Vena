@@ -4,10 +4,14 @@ test "LSP commands match editor languages" {
     assert server_for("blood") == .Some(["blood", "lsp", "--stdio"])
     assert server_for("typescript") == .Some(["typescript-language-server", "--stdio"])
     assert server_for("javascript") == .Some(["typescript-language-server", "--stdio"])
+    assert server_for("typescriptreact") == server_for("tsx") && server_for("tsx").is_some()
+    assert server_for("javascriptreact") == server_for("jsx") && server_for("jsx").is_some()
     assert server_for("python") == .Some(["pyright-langserver", "--stdio"])
     assert server_for("rust") == .Some(["rust-analyzer"])
     assert server_for("go") == .Some(["gopls"])
     assert server_for("cpp") == .Some(["clangd"])
+    assert server_for("objective-c") == server_for("c") && server_for("m") == server_for("c")
+    assert server_for("objective-cpp") == server_for("cpp") && server_for("mm") == server_for("cpp")
     assert server_for("markdown").is_none()
 }
 
@@ -39,7 +43,7 @@ test "LSP framing refuses lengths it cannot safely buffer" {
 }
 
 test "LSP byte columns round trip UTF-8 and UTF-16 across CRLF lines" {
-    let doc = lsp_doc("/x", "one\r\naé🙂z\rnext\n", 1)
+    let doc = lsp_doc("/x", "blood", "one\r\naé🙂z\rnext\n", 1)
     let p = lsp_point(doc, 1, 7)
     assert lsp_position(p, true) == r#"{"line":1,"character":7}"#
     assert lsp_position(p, false) == r#"{"line":1,"character":4}"#
@@ -200,6 +204,7 @@ test "LSP answers server requests and ignores responses superseded by edits and 
         lsp_receive(mut l, std.bytes.of_str(r#"{"id":1,"result":{"capabilities":{}}}"#), mut news)
         lsp_receive(mut l, std.bytes.of_str(r#"{"id":"config-1","method":"workspace/configuration","params":{"items":[{"section":"x"},{}]}}"#), mut news)
         lsp_receive(mut l, std.bytes.of_str(r#"{"id":18,"method":"client/registerCapability","params":{"registrations":[]}}"#), mut news)
+        lsp_receive(mut l, std.bytes.of_str(r#"{"id":19,"method":"window/workDoneProgress/create","params":{"token":"work"}}"#), mut news)
         lsp_write(mut l)?
         assert lsp_test_method(lsp_test_echo(mut l)?)? == "initialize"
         lsp_write(mut l)?
@@ -208,6 +213,8 @@ test "LSP answers server requests and ignores responses superseded by edits and 
         assert lsp_test_echo(mut l)? == r#"{"jsonrpc":"2.0","id":"config-1","result":[null,null]}"#
         lsp_write(mut l)?
         assert lsp_test_echo(mut l)? == r#"{"jsonrpc":"2.0","id":18,"result":null}"#
+        lsp_write(mut l)?
+        assert lsp_test_echo(mut l)? == r#"{"jsonrpc":"2.0","id":19,"result":null}"#
         l.opened("/file", "blood", "one")
         let old = l.hover("/file", 0, 0)
         let stale = l.hover("/file", 0, 0)
@@ -219,5 +226,251 @@ test "LSP answers server requests and ignores responses superseded by edits and 
         assert news.len() == 2
         let .Hover { id, text } = news[1] else { std.r#test.fail_msg("expected hover text"); return }
         assert id == fresh && text == "docs"
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "LSP query errors finish completion, definition, and hover with empty results" {
+    provide { std.sys.Host } {
+        let l = Lsp.start(["/bin/cat"], "/")?
+        defer l.stop()
+        let news: Vec<LspNews> = []
+        lsp_receive(mut l, std.bytes.of_str(r#"{"id":1,"result":{"capabilities":{}}}"#), mut news)
+        l.opened("/file", "blood", "one")
+        let items = l.complete("/file", 0, 0)
+        let places = l.define("/file", 0, 0)
+        let hover = l.hover("/file", 0, 0)
+        for id in [items, places, hover] {
+            let error = r#"{"code":-32603,"message":"query failed"}"#
+            lsp_receive(mut l, std.bytes.of_str("{\"id\":$id,\"error\":$error}"), mut news)
+        }
+        assert news.len() == 4
+        let .Items { id: got_items, list: completions } = news[1] else { std.r#test.fail_msg("expected empty completions")
+            return }
+        let .Places { id: got_places, list: definitions } = news[2] else { std.r#test.fail_msg("expected empty definitions")
+            return }
+        let .Hover { id: got_hover, text } = news[3] else { std.r#test.fail_msg("expected empty hover")
+            return }
+        assert got_items == items && completions.is_empty()
+        assert got_places == places && definitions.is_empty()
+        assert got_hover == hover && text.is_empty()
+    }
+}
+
+priv fn lsp_test_next(mut l: Lsp) -> str fails { std.sys.IoError } {
+    lsp_write(mut l)?
+    lsp_test_echo(mut l)?
+}
+
+priv fn lsp_test_init(mut l: Lsp, caps: str) needs { std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    assert lsp_test_method(lsp_test_next(mut l)?)? == "initialize"
+    let news: Vec<LspNews> = []
+    lsp_receive(mut l, std.bytes.of_str("{\"id\":1,\"result\":{\"capabilities\":$caps}}"), mut news)
+    assert lsp_test_method(lsp_test_next(mut l)?)? == "initialized"
+}
+
+@target(os: "macos", os: "linux")
+test "LSP opens the final startup text once before sending current queries" {
+    provide { std.sys.Host } {
+        let l = Lsp.start(["/bin/cat"], "/")?
+        defer l.stop()
+        l.opened("/closed", "blood", "unused")
+        l.opened("/file", "blood", "old")
+        let _ = l.hover("/file", 0, 0)
+        l.opened("/other", "blood", "other")
+        l.closed("/closed")
+        l.changed("/file", "new")
+        l.saved("/file")
+        l.changed("/file", "final")
+        l.saved("/file")
+        let version = l.serial
+        let id = l.complete("/file", 0, 5)
+        lsp_test_init(mut l, r#"{"textDocumentSync":{"change":2,"save":{"includeText":true}}}"#)?
+        let body = lsp_test_next(mut l)?
+        let open = std.json.Cursor.new(std.bytes.of_str(body))
+        assert open.field("method")?.as_str()? == "textDocument/didOpen"
+        let doc = open.field("params")?.field("textDocument")?
+        assert doc.field("uri")?.as_str()? == "file:///file"
+        assert doc.field("text")?.as_str()? == "final"
+        assert doc.field("version")?.as_u64()? == version
+        let other = lsp_test_next(mut l)?
+        assert lsp_test_method(other)? == "textDocument/didOpen" && other.contains("file:///other")
+        let query = lsp_test_next(mut l)?
+        assert lsp_test_method(query)? == "textDocument/completion"
+        assert std.json.Cursor.new(std.bytes.of_str(query)).field("id")?.as_u64()? == id
+        assert lsp_test_next(mut l)? == ""
+    }
+}
+
+@target(os: "macos", os: "linux")
+test "LSP full sync sends whole versions and no sync skips changes" {
+    provide { std.sys.Host } {
+        lsp_test_sync(r#"{"textDocumentSync":{"change":1,"save":{"includeText":true}}}"#, true)?
+        lsp_test_sync(r#"{"textDocumentSync":0}"#, false)?
+    }
+}
+
+priv fn lsp_test_sync(caps: str, full: bool) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let l = Lsp.start(["/bin/cat"], "/")?
+    defer l.stop()
+    l.opened("/file", "blood", "old")
+    lsp_test_init(mut l, caps)?
+    assert lsp_test_method(lsp_test_next(mut l)?)? == "textDocument/didOpen"
+    l.saved("/file")
+    l.changed("/file", "older")
+    l.saved("/file")
+    let initial_save = lsp_test_next(mut l)?
+    assert lsp_test_method(initial_save)? == "textDocument/didSave"
+    assert initial_save.contains(r#""text":"old""#) == full
+    if full {
+        let first = lsp_test_next(mut l)?
+        assert first.contains(r#""contentChanges":[{"text":"older"}]"#)
+    }
+    let next_save = lsp_test_next(mut l)?
+    assert lsp_test_method(next_save)? == "textDocument/didSave"
+    assert next_save.contains(r#""text":"older""#) == full
+    l.changed("/file", "older")
+    assert lsp_test_next(mut l)? == ""
+    l.changed("/file", "oldest")
+    let last = lsp_test_next(mut l)?
+    if full { assert last.contains(r#""contentChanges":[{"text":"oldest"}]"#) }
+    else { assert last == "" }
+}
+
+@target(os: "macos", os: "linux")
+test "LSP incremental wire changes reconstruct the text in both position encodings" {
+    provide { std.sys.Host } {
+        lsp_test_mirror(true)?
+        lsp_test_mirror(false)?
+    }
+}
+
+priv fn lsp_test_mirror(utf8: bool) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let l = Lsp.start(["/bin/cat"], "/")?
+    defer l.stop()
+    let original = "aé🙂z\r\nnext\rlast"
+    let first = "aé🙂!\r\nnext\rlast"
+    l.opened("/file", "blood", original)
+    let encoding = if utf8 { "utf-8" } else { "utf-16" }
+    lsp_test_init(mut l, "{\"positionEncoding\":\"$encoding\",\"textDocumentSync\":2}")?
+    assert lsp_test_method(lsp_test_next(mut l)?)? == "textDocument/didOpen"
+    l.changed("/file", first)
+    let body = lsp_test_next(mut l)?
+    let col: u64 = if utf8 { 7 } else { 4 }
+    assert body.contains("\"start\":{\"line\":0,\"character\":$col}")
+    let mirror = lsp_test_apply(body, original, utf8)?
+    assert mirror == first
+    let rng = std.rand.seeded(42)
+    let inserts = ["", "Z", "🙂", "é", "\r\n", "\r", "\n", "😀é\r\n\r"]
+    for i in 0..96 {
+        let from = mirror.floor_char_boundary(rng.below(mirror.len() + 1))
+        let to = mirror.floor_char_boundary(from + rng.below(mirror.len() - from + 1))
+        let insert = inserts[rng.below(8)]
+        let edited = "${mirror[0..from]}$insert${mirror[to..mirror.len()]}"
+        let next = if i % 8 == 0 { original } else { edited }
+        l.changed("/file", next)
+        if next == mirror { continue }
+        mirror = lsp_test_apply(lsp_test_next(mut l)?, mirror, utf8)?
+        assert mirror == next
+    }
+    assert lsp_test_next(mut l)? == ""
+}
+
+priv fn lsp_test_apply(body: str, text: str, utf8: bool) -> str needs { std.r#test.Asserts } fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(std.bytes.of_str(body))
+    assert cursor.field("method")?.as_str()? == "textDocument/didChange"
+    let changes = cursor.field("params")?.field("contentChanges")?
+    let .Some(change) = changes.next_elem()? else { std.r#test.fail_msg("missing content change")
+        return "" }
+    let range = change.field("range")?
+    let from = lsp_test_offset(text, range.field("start")?, utf8)?
+    let to = lsp_test_offset(text, range.field("end")?, utf8)?
+    assert changes.next_elem()?.is_none()
+    assert from <= to && to <= text.len()
+    "${text[0..from]}${change.field("text")?.as_str()?}${text[to..text.len()]}"
+}
+
+priv fn lsp_test_offset(text: str, pos: std.json.Cursor, utf8: bool) -> u64 fails { std.json.Bad } {
+    let (row, col) = lsp_pos(pos)?
+    let line: u64 = 0
+    let column: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        if line == row && column == col { return at }
+        let byte = text.byte(at)
+        if byte == '\r' || byte == '\n' {
+            at += if byte == '\r' && at + 1 < text.len() && text.byte(at + 1) == '\n' { 2 } else { 1 }
+            line += 1
+            column = 0
+        } else {
+            let char = std.text.decode_char(text, at)
+            at += char.len
+            column += if utf8 { char.len } else if char.len == 4 { 2 } else { 1 }
+        }
+    }
+    if line == row && column == col { at } else { std.u64.MAX }
+}
+
+@target(os: "macos", os: "linux")
+test "LSP stop awaits shutdown, sends exit, and closes stdin" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vena-lsp-stop")?
+        defer dir.close()?
+        let marker = dir.join("stopped")?
+        let script = r#"
+read_frame() {
+    IFS= read -r header || exit 1
+    IFS= read -r blank || exit 1
+    length=${header#Content-Length: }
+    dd bs=1 count="${length%?}" 2>/dev/null
+}
+send_frame() {
+    printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"
+}
+read_frame | grep -q '"method":"initialize"' || exit 1
+send_frame '{"id":1,"result":{"capabilities":{}}}'
+read_frame | grep -q '"method":"initialized"' || exit 1
+read_frame | grep -q '"id":2,"method":"shutdown"' || exit 1
+send_frame '{"id":"work","method":"window/workDoneProgress/create","params":{"token":"work"}}'
+read_frame | grep -q '"id":"work","result":null' || exit 1
+send_frame '{"id":2,"result":null}'
+read_frame | grep -q '"method":"exit"' || exit 1
+if IFS= read -r extra
+then
+    exit 1
+fi
+printf stopped > "$1"
+"#
+        let pid = lsp_test_polite(script, marker)?
+        assert std.sys.Fs.read_text(marker)? == "stopped"
+        assert (try std.sys.Process.kill(pid, 0)).is_err()
+    }
+}
+
+priv fn lsp_test_polite(script: str, marker: str) -> u64 needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let l = Lsp.start(["/bin/sh", "-c", script.clone(), "lsp-test", marker.clone()], "/")?
+    defer l.stop()
+    let reply = lsp_test_next(mut l)?
+    let news: Vec<LspNews> = []
+    lsp_receive(mut l, std.bytes.of_str(reply), mut news)
+    assert news.len() == 1 && news[0] is .Ready
+    l.child.pid().to_u64()
+}
+
+@target(os: "macos", os: "linux")
+test "LSP stop reaps an unresponsive child in under one second" {
+    provide { std.sys.Host } {
+        for running in [false, true] {
+            let l = Lsp.start(["/bin/sleep", "30"], "/")?
+            if running {
+                let news: Vec<LspNews> = []
+                lsp_receive(mut l, std.bytes.of_str(r#"{"id":1,"result":{"capabilities":{}}}"#), mut news)
+            }
+            let pid = l.child.pid().to_u64()
+            let before = std.sys.Clock.now()
+            l.stop()
+            assert std.sys.Clock.now() - before < 1_000_000_000
+            assert (try std.sys.Process.kill(pid, 0)).is_err()
+        }
     }
 }

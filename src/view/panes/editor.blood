@@ -51,7 +51,7 @@ priv fn band(mut v: ui.View<Msg>, key: str, c: vena.Code, a: u64, b: u64, r#from
     }
 }
 
-priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: u64, cw: f32, pair: Option<(u64, u64)>, bad: [vena.Problem], mut lexer: syntax.Lexer, mut spans: Vec<syntax.Span>) {
+priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: u64, cw: f32, pair: Option<(u64, u64)>, bad: [vena.Problem], mut lexer: vena.Lexer, mut spans: Vec<syntax.Span>) {
     let (a, b) = c.line(i)
     let (from_, to) = c.selection()
     let here = c.caret >= a && c.caret <= b
@@ -85,9 +85,7 @@ priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: 
             let num = v.style(ui.Style { color: .Some(if worst is .Some(l) { level_ink(s.look, l) } else if here { s.look.soft } else { s.look.faint }), font: ui.Font { align: .Right, ..mono }, skip_text_measure: true })
             v.text_box("n", "${i + 1}", .Fixed(vena.GUTTER - 16.0), .Fixed(vena.LINE_H), num)
             v.spacer("s", .Fixed(16.0), .Fill)
-            // One huge line isn't coloured, so that it can't slow the window.
-            if b - a > 20_000 || c.lang.is_empty() { spans.clear(); if b > a { spans.push(syntax.Span { start: 0, end: b - a, tone: .Plain }) } }
-            else { syntax.lex_line(mut lexer, c.text[a..b], mut spans) }
+            c.highlight(i, mut lexer, mut spans)
             let col: u64 = 0
             for k in 0..spans.len() {
                 let sp = spans[k]

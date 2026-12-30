@@ -1,0 +1,30 @@
+namespace vena.app
+
+priv fn problem_hit(s: App, mut v: ui.View<Msg>, i: u64) {
+    let l = s.look
+    let at = s.problem_place(i)
+    pill(s, mut v, i, 0, false) { mut v =>
+        if s.places is .Some(_) {
+            place_hit(s, mut v, at)
+            return
+        }
+        let p = s.problem_rows[i]
+        v.rect("level", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(level_ink(l, p.level)), radius: 3.5 }) })
+        location_line(mut v, l, at, p.text.replace("\r\n", " ").replace("\r", " ").replace("\n", " "), ui.FACE_REGULAR)
+    }
+}
+
+priv fn place_hit(s: App, mut v: ui.View<Msg>, at: vena.Place) {
+    for d in s.docs {
+        if d.path != at.path { continue }
+        let (a, b) = d.code.line(at.row)
+        location_line(mut v, s.look, at, "${d.code.text[a..b]}".trim().clone(), ui.FACE_MONO)
+        return
+    }
+    v.text_box("where", vena.inside(s.folder, at.path), .Fill, .Fixed(16.0), words(mut v, s.look.quiet, 11.5, ui.FACE_REGULAR))
+}
+
+priv fn location_line(mut v: ui.View<Msg>, l: Look, at: vena.Place, line: str, face: u8) {
+    v.text_box("where", "${vena.base(at.path)}:${at.row + 1}", .Fixed(96.0), .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_REGULAR))
+    v.text_box("line", line, .Fill, .Fixed(16.0), words(mut v, l.soft, 11.5, face))
+}

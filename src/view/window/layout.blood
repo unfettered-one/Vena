@@ -20,14 +20,14 @@ const LIGHTS_W: f32 = if vena.MAC { 88.0 } else { 8.0 }
 pub struct Lay { side_w: f32, main_w: f32, code_h: f32, rows_h: f32 }
 
 pub fn App.lay(s: App, size: ui.Size) -> Lay {
-    let side_w = if s.side_on && !s.folder.is_empty() { s.side_w } else { 0.0 }
+    let side_w = if s.side_on && (!s.folder.is_empty() || s.side is .Problems) { s.side_w } else { 0.0 }
     let under = STATUS_H + (if s.term_on { s.term_h } else { 0.0 })
     let find = if s.find.on { FIND_H } else { 0.0 }
     Lay {
         side_w
         main_w: std.num.max(size.w - side_w, 100.0)
         code_h: std.num.max(size.h - BAR_H - under - find, 40.0)
-        rows_h: std.num.max(size.h - BAR_H - HEAD_H - (if s.side is .Search { SEEK_H } else { SIFT_H }), 40.0)
+        rows_h: std.num.max(size.h - BAR_H - HEAD_H - (match s.side { .Search => SEEK_H, .Files => SIFT_H, .Problems => 0.0 }), 40.0)
     }
 }
 

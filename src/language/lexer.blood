@@ -1,12 +1,14 @@
 namespace vena
 
+@repr(u8)
 @derive(Copy, Eq)
 priv enum LexMode {
     Native, Go, Java, CSharp, Cpp, Php, Ruby, Lua, Dart, Elixir, Haskell, Scala, Zig,
     R, Perl, PowerShell, Html, Xml, Css, Scss, Less, Yaml, Toml, Markdown,
-    Dockerfile, Makefile, Terraform, Graphql,
+    Dockerfile, Makefile, Terraform, Graphql, Jsonc,
 }
 
+@repr(u8)
 @derive(Copy, Eq)
 priv enum LexTag { Text, Name, Closing, Attributes, ScriptTag, StyleTag, Script, Style }
 
@@ -29,15 +31,14 @@ priv enum LexOpen {
 /// A checkpoint at a line boundary. Copy it to resume highlighting from that line.
 @derive(Copy, Eq)
 pub struct Lexer {
-    priv mode: LexMode,
-    priv active: LexMode,
     priv native: syntax.Lexer,
     priv open: LexOpen = .None,
-    priv tag: LexTag = .Text,
     priv fence_width: u64 = 0,
+    priv css_depth: u32 = 0,
+    priv active: LexMode,
+    priv tag: LexTag = .Text,
     priv fence_byte: u8 = 0,
     priv css_value: bool = false,
-    priv css_depth: u32 = 0,
 }
 
 priv fn lex_mode(lang: str) -> LexMode {
@@ -45,7 +46,7 @@ priv fn lex_mode(lang: str) -> LexMode {
         "go" | "golang" => .Go,
         "java" => .Java,
         "csharp" | "cs" | "c#" => .CSharp,
-        "cpp" | "cxx" | "c++" | "cc" | "hpp" | "hxx" => .Cpp,
+        "cpp" | "cxx" | "c++" | "cc" | "hpp" | "hxx" | "objective-cpp" | "mm" => .Cpp,
         "php" => .Php,
         "ruby" | "rb" => .Ruby,
         "lua" => .Lua,
@@ -69,6 +70,7 @@ priv fn lex_mode(lang: str) -> LexMode {
         "makefile" | "make" => .Makefile,
         "terraform" | "tf" | "hcl" => .Terraform,
         "graphql" | "gql" => .Graphql,
+        "jsonc" => .Jsonc,
         _ => .Native,
     }
 }
@@ -83,13 +85,17 @@ pub fn Lexer.start(lang: str) -> Lexer {
         "bat" | "plaintext" => syntax.start(""),
         _ => syntax.start(name),
     }
-    Lexer { mode: mode, active: mode, native: native }
+    Lexer { active: mode, native: native }
 }
 
 /// Replace `out` with byte spans covering `line` and advance the checkpoint.
 pub fn Lexer.line(mut l: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    if l.active is .Native && l.fence_width == 0 {
+        syntax.lex_line(mut l.native, line, mut out)
+        return
+    }
     out.clear()
-    if l.mode is .Markdown {
+    if l.active is .Markdown || l.fence_width > 0 {
         if lex_markdown(mut l, line, mut out) { return }
     }
     match l.active {

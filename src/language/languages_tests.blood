@@ -1,0 +1,117 @@
+namespace vena
+
+test "language IDs, endings, and whole file names are unique and resolve" {
+    let endings = std.Set.new<str>()
+    let names = std.Set.new<str>()
+    for i in 0..LANGUAGES.len() {
+        let lang = LANGUAGES[i]
+        assert language(lang.id) == .Some(i)
+        for end in lang.ends {
+            assert endings.insert(end.clone())
+            assert lang_of("sample.$end") == lang.id
+        }
+        for name in lang.files {
+            assert names.insert(name.clone())
+            assert lang_of(name) == lang.id
+        }
+    }
+    assert language("unknown").is_none()
+}
+
+test "language detection handles Windows paths, uppercase names, and dotfiles" {
+    assert lang_of("C:\\Source\\File.TSX") == "typescriptreact"
+    assert lang_of("C:app.JSX") == "javascriptreact"
+    assert lang_of("C:\\Source\\DOCKERFILE") == "dockerfile"
+    assert lang_of("/src/MAKEFILE") == "makefile"
+    assert lang_of("/src/TSCONFIG.JSON") == "jsonc"
+    assert lang_of("/src/package.JSON") == "json"
+    assert lang_of("./.bashrc") == "shellscript"
+    assert lang_of("./.zshrc") == "shellscript"
+    assert lang_of("./.gitconfig") == "toml"
+    assert lang_of("/src/view.M") == "objective-c"
+    assert lang_of("/src/view.MM") == "objective-cpp"
+    assert lang_of("/src/plain") == ""
+    assert lang_of("/src/.json") == ""
+}
+
+test "the editor highlights every language ID from the table" {
+    let highlighted = 0u64
+    for lang in LANGUAGES {
+        let sample = if !lang.comment.is_empty() { "${lang.comment} note" } else {
+            match lang.id {
+                "html" | "xml" | "vue" | "svelte" | "markdown" => "<!-- note -->",
+                "css" => "/* note */",
+                "json" => "42",
+                "diff" => "+added",
+                _ => "",
+            }
+        }
+        let code = Code.of(sample, lang.id)
+        let lexer = code.lexer_at(0)
+        let spans: Vec<syntax.Span> = []
+        lexer.line(sample, mut spans)
+        let expected: syntax.Tone = match lang.id {
+            "json" => .Number,
+            "diff" => .Addition,
+            _ => .Comment,
+        }
+        let found = for span in spans {
+            if span.tone == expected { break true }
+        } else { false }
+        if found { highlighted += 1 }
+        else { std.r#test.fail_msg("missing ${std.text.show(expected)} highlighting for ${lang.id}") }
+    }
+    assert highlighted == LANGUAGES.len()
+}
+
+test "server commands have executables and keep preference order" {
+    for lang in LANGUAGES {
+        for command in servers_for(lang.id) {
+            assert !command.is_empty() && !command[0].is_empty()
+        }
+    }
+    assert servers_for("python") == [["pyright-langserver", "--stdio"], ["basedpyright-langserver", "--stdio"], ["pylsp"]]
+    assert servers_for("typescriptreact") == [["typescript-language-server", "--stdio"], ["vtsls", "--stdio"]]
+    assert servers_for("javascriptreact") == servers_for("typescriptreact")
+    assert servers_for("ruby") == [["ruby-lsp"], ["solargraph", "stdio"]]
+    assert servers_for("unknown").is_empty()
+    assert comment_of("lua") == "--"
+    assert comment_of("json") == ""
+    assert comment_of("unknown") == ""
+}
+
+test "project roots use the nearest real-case marker within the folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/work/member/src")?
+        std.sys.Fs.make_dir_all("/p/work/other/src")?
+        std.sys.write_text("/p/Cargo.toml", "")?
+        std.sys.write_text("/p/work/member/Cargo.toml", "")?
+        std.sys.write_text("/p/work/other/cargo.toml", "")?
+        let .Some(rust) = language("rust") else { std.r#test.fail_msg("missing Rust metadata"); return }
+        let roots = LANGUAGES[rust].roots
+        assert project_root("/p/work/member/src/lib.rs", "/p/work", roots) == "/p/work/member"
+        assert project_root("/p/work/member/src/lib.rs", "/p/work/member/src/", roots) == "/p/work/member/src/"
+        assert project_root("/p/work/other/src/lib.rs", "/p/work/", roots) == "/p/work/"
+        assert project_root("/p/work/other/src/lib.rs", "", roots) == "/p"
+        assert project_root("/p/work/other/src/lib.rs", "/p/work/o", roots) == "/p"
+        assert project_root("/p/work/other/src/lib.rs", "/p/work/member", ["missing"]) == "/p/work/other/src"
+        std.sys.write_text("/p/work/Cargo.toml", "")?
+        assert project_root("/p/work/other/src/lib.rs", "/p/work", roots) == "/p/work"
+    }
+}
+
+test "project roots reach the current directory for relative paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("src/nested")?
+        assert project_root("src/nested/main.go", "./", ["go.mod"]) == "./"
+        assert project_root("src/nested/main.go", "", ["go.mod"]) == "src/nested"
+        assert project_root("main.go", "", ["go.mod"]) == "."
+        // MemFs treats `.` as its own parent, so check the fallback before adding the marker.
+        assert project_root("../elsewhere/main.go", ".", ["go.mod"]) == "../elsewhere"
+        assert project_root("../elsewhere/main.go", "../", ["go.mod"]) == "../"
+        std.sys.write_text("go.mod", "")?
+        assert project_root("src/nested/main.go", ".", ["go.mod"]) == "."
+        assert project_root("src/nested/main.go", "elsewhere", ["go.mod"]) == "."
+        assert project_root("main.go", "", ["go.mod"]) == "."
+    }
+}

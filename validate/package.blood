@@ -5,7 +5,11 @@ Package {
     src: "src"
     entry: "vena_validate.main"
     ffi: Ffi {
-        symbols: ["CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventKeyboardSetUnicodeString", "CGEventPostToPid", "CFRelease"]
+        symbols: [
+            "CGEventCreateKeyboardEvent", "CGEventSetFlags", "CGEventKeyboardSetUnicodeString", "CGEventPostToPid", "CFRelease",
+            "CGWindowListCopyWindowInfo", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFStringCreateWithCString",
+            "CFDictionaryGetValue", "CFNumberGetValue"
+        ]
         macos: Link { frameworks: ["CoreGraphics", "CoreFoundation"] }
     }
 }

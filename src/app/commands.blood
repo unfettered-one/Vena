@@ -4,19 +4,20 @@ namespace vena.app
 @derive(Copy, Eq)
 pub enum Command {
     OpenFolder, OpenFile, NewFile, MakeFile, NewFolder, Save, SaveAs, SaveAll, CloseTab, CloseFolder, Undo, Redo, Find, Search, GoFile, GoLine, Palette
-    Comment, NextTab, LastTab, Define, Describe, NextProblem, ToggleSide, ShowFiles, ToggleTerm, NewTerm, Quit
+    Comment, NextTab, LastTab, Define, Describe, NextProblem, ShowProblems, ToggleSide, ShowFiles, ToggleTerm, NewTerm, Quit
     Open, Rename, Duplicate, CopyFile, CutFile, PasteFile, CopyPath, CopyShort, TermHere, Reveal, Trash, UndoFile, CollapseAll
 }
 
 priv const FINDER: str = if vena.MAC { "Reveal in Finder" } else { "Show in Folder" }
 
-pub const COMMANDS: [(Command, str, str); 41] = [
+pub const COMMANDS: [(Command, str, str); 42] = [
     (.GoFile, "Go to File…", "P"), (.OpenFolder, "Open Folder…", "⇧O"), (.OpenFile, "Open File…", "O")
     (.NewFile, "New Tab", "N"), (.MakeFile, "New File…", ""), (.NewFolder, "New Folder…", ""), (.Save, "Save", "S"), (.SaveAs, "Save As…", "⇧S")
     (.SaveAll, "Save All", ""), (.CloseTab, "Close Tab", "W"), (.CloseFolder, "Close Folder", ""), (.Undo, "Undo", "Z"), (.Redo, "Redo", "⇧Z")
     (.Find, "Find and Replace…", "F"), (.Search, "Search in Folder…", "⇧F"), (.GoLine, "Go to Line…", "L"), (.Palette, "All Commands…", "⇧P")
     (.Comment, "Toggle Comment", "/"), (.NextTab, "Next Tab", "⇧]"), (.LastTab, "Previous Tab", "⇧[")
     (.Define, "Go to Definition", "F12"), (.Describe, "Describe Symbol", "I"), (.NextProblem, "Next Problem", "F8")
+    (.ShowProblems, "Show Problems", "⇧M")
     (.ToggleSide, "Show or Hide Sidebar", "B"), (.ShowFiles, "Show in Sidebar", "⇧E"), (.ToggleTerm, "Show or Hide Terminal", "J")
     (.NewTerm, "New Terminal", "⇧J"), (.Quit, "Quit Vena", "Q")
     (.Open, "Open", ""), (.Rename, "Rename…", ""), (.Duplicate, "Duplicate", ""), (.CopyFile, "Copy", ""), (.CutFile, "Cut", ""), (.PasteFile, "Paste", "")
@@ -97,6 +98,12 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } 
         .Define => if s.at < s.docs.len() { s.want = .Some(.Define) }
         .Describe => if s.at < s.docs.len() { s.want = .Some(.Describe) }
         .NextProblem => s.next_problem()
+        .ShowProblems => {
+            s.side = .Problems
+            s.side_on = true
+            s.scroll_side(0.0)
+            cmds.focus(code_id())
+        }
         .Palette => s.raise(.Commands, mut cmds)
         .ToggleSide => { s.side_on = !s.side_on; s.keep = true }
         .ShowFiles => {

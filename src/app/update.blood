@@ -69,6 +69,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             s.side = side
             s.side_on = true
             if side is .Search { cmds.focus(seek_id()) }
+            if side is .Problems { s.scroll_side(0.0) }
         }
         .TreeDown { i, clicks, mods, x, y } => { s.tree_press(i, clicks, mods, x, y, mut cmds) }
         .TreeMove { i, x, y } => s.tree_drag(i, x, y)
@@ -137,6 +138,17 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
                 s.act(.Select { from: a, to: b })
             }
             cmds.focus(code_id())
+        }
+        .GoProblem(i) => {
+            if s.side != .Problems || i >= s.row_count() { return }
+            let at = s.problem_place(i)
+            if !s.open_path(at.path) { return }
+            s.jump(at.row, at.col)
+            cmds.focus(code_id())
+        }
+        .BackToProblems => {
+            s.places = .None
+            s.problem_top = 0.0
         }
         .Term(i) => if i < s.terms.len() { s.term_at = i; cmds.focus(term_id()) }
         .TermInput(e) => if s.term_at < s.terms.len() { s.terms[s.term_at].input(e, s.now) }

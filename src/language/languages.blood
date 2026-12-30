@@ -1,0 +1,169 @@
+namespace vena
+
+pub struct Language {
+    /// The name used by the Language Server Protocol.
+    pub id: str,
+    /// The name shown in the window.
+    pub name: str,
+    /// Lowercase file endings without the dot.
+    pub ends: Vec<str>,
+    /// Lowercase whole file names.
+    pub files: Vec<str> = [],
+    /// The line comment marker, or an empty string.
+    pub comment: str = "",
+    /// Server commands and arguments, in preference order.
+    pub servers: Vec<Vec<str>> = [],
+    /// Case-sensitive files that mark a project root.
+    pub roots: Vec<str> = [],
+    /// The command that installs the first server, or an empty string.
+    pub install: str = "",
+}
+
+pub const LANGUAGES: [Language; 46] = [
+    Language { id: "blood", name: "Blood", ends: ["blood"], comment: "//",
+        servers: [["blood", "lsp", "--stdio"]], roots: ["workspace.blood", "package.blood"] },
+    Language { id: "rust", name: "Rust", ends: ["rs"], comment: "//",
+        servers: [["rust-analyzer"]], roots: ["Cargo.toml"], install: "rustup component add rust-analyzer" },
+    Language { id: "go", name: "Go", ends: ["go"], comment: "//",
+        servers: [["gopls"]], roots: ["go.work", "go.mod"], install: "go install golang.org/x/tools/gopls@latest" },
+    Language { id: "c", name: "C", ends: ["c", "h"], comment: "//",
+        servers: [["clangd"]], roots: ["compile_commands.json", "compile_flags.txt", ".clangd", "CMakeLists.txt"], install: "xcode-select --install" },
+    Language { id: "cpp", name: "C++", ends: ["cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp"], comment: "//",
+        servers: [["clangd"]], roots: ["compile_commands.json", "compile_flags.txt", ".clangd", "CMakeLists.txt"], install: "xcode-select --install" },
+    Language { id: "objective-c", name: "Objective-C", ends: ["m"], comment: "//",
+        servers: [["clangd"]], roots: ["compile_commands.json", "compile_flags.txt", ".clangd"], install: "xcode-select --install" },
+    Language { id: "objective-cpp", name: "Objective-C++", ends: ["mm"], comment: "//",
+        servers: [["clangd"]], roots: ["compile_commands.json", "compile_flags.txt", ".clangd"], install: "xcode-select --install" },
+    Language { id: "python", name: "Python", ends: ["py", "pyi", "pyw", "py3"], comment: "#",
+        servers: [["pyright-langserver", "--stdio"], ["basedpyright-langserver", "--stdio"], ["pylsp"]],
+        roots: ["pyrightconfig.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"], install: "npm install -g pyright" },
+    Language { id: "typescript", name: "TypeScript", ends: ["ts", "mts", "cts"], comment: "//",
+        servers: [["typescript-language-server", "--stdio"], ["vtsls", "--stdio"]],
+        roots: ["tsconfig.json", "package.json"], install: "npm install -g typescript typescript-language-server" },
+    Language { id: "typescriptreact", name: "TypeScript React", ends: ["tsx"], comment: "//",
+        servers: [["typescript-language-server", "--stdio"], ["vtsls", "--stdio"]],
+        roots: ["tsconfig.json", "package.json"], install: "npm install -g typescript typescript-language-server" },
+    Language { id: "javascript", name: "JavaScript", ends: ["js", "mjs", "cjs"], comment: "//",
+        servers: [["typescript-language-server", "--stdio"], ["vtsls", "--stdio"]],
+        roots: ["jsconfig.json", "tsconfig.json", "package.json"], install: "npm install -g typescript typescript-language-server" },
+    Language { id: "javascriptreact", name: "JavaScript React", ends: ["jsx"], comment: "//",
+        servers: [["typescript-language-server", "--stdio"], ["vtsls", "--stdio"]],
+        roots: ["jsconfig.json", "tsconfig.json", "package.json"], install: "npm install -g typescript typescript-language-server" },
+    Language { id: "swift", name: "Swift", ends: ["swift"], comment: "//",
+        servers: [["sourcekit-lsp"]], roots: ["Package.swift"], install: "xcode-select --install" },
+    Language { id: "dart", name: "Dart", ends: ["dart"], comment: "//",
+        servers: [["dart", "language-server"]], roots: ["pubspec.yaml"] },
+    Language { id: "java", name: "Java", ends: ["java"], comment: "//",
+        servers: [["jdtls"]], roots: ["pom.xml", "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"], install: "brew install jdtls" },
+    Language { id: "kotlin", name: "Kotlin", ends: ["kt", "kts"], comment: "//",
+        servers: [["kotlin-language-server"]], roots: ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle", "pom.xml"] },
+    Language { id: "csharp", name: "C#", ends: ["cs", "csx"], comment: "//",
+        servers: [["csharp-ls"]], roots: ["global.json", "Directory.Build.props", "Directory.Packages.props"], install: "dotnet tool install --global csharp-ls" },
+    Language { id: "php", name: "PHP", ends: ["php", "phtml"], comment: "//",
+        servers: [["intelephense", "--stdio"]], roots: ["composer.json"], install: "npm install -g intelephense" },
+    Language { id: "ruby", name: "Ruby", ends: ["rb", "rake", "gemspec"], files: ["gemfile", "rakefile"], comment: "#",
+        servers: [["ruby-lsp"], ["solargraph", "stdio"]], roots: ["Gemfile", ".ruby-version", ".solargraph.yml"], install: "gem install ruby-lsp" },
+    Language { id: "lua", name: "Lua", ends: ["lua"], comment: "--",
+        servers: [["lua-language-server"]], roots: [".luarc.json", ".luarc.jsonc"], install: "brew install lua-language-server" },
+    Language { id: "zig", name: "Zig", ends: ["zig", "zon"], comment: "//",
+        servers: [["zls"]], roots: ["build.zig", "build.zig.zon"], install: "brew install zls" },
+    Language { id: "elixir", name: "Elixir", ends: ["ex", "exs"], comment: "#",
+        servers: [["elixir-ls"]], roots: ["mix.exs"], install: "brew install elixir-ls" },
+    Language { id: "haskell", name: "Haskell", ends: ["hs", "lhs"], comment: "--",
+        servers: [["haskell-language-server-wrapper", "--lsp"]], roots: ["hie.yaml", "cabal.project", "stack.yaml"], install: "ghcup install hls" },
+    Language { id: "scala", name: "Scala", ends: ["scala", "sbt", "sc"], comment: "//",
+        servers: [["metals"]], roots: ["build.sbt", "build.sc", ".scala-build"] },
+    Language { id: "r", name: "R", ends: ["r"], files: [".rprofile"], comment: "#",
+        servers: [["R", "--slave", "-e", "languageserver::run()"]], roots: ["DESCRIPTION", "renv.lock"] },
+    Language { id: "perl", name: "Perl", ends: ["pl", "pm", "pod"], comment: "#",
+        roots: ["cpanfile", "Makefile.PL", "Build.PL"] },
+    Language { id: "powershell", name: "PowerShell", ends: ["ps1", "psm1", "psd1"], comment: "#" },
+    Language { id: "shellscript", name: "Shell Script", ends: ["sh", "bash", "zsh", "ksh", "fish"],
+        files: [".bashrc", ".bash_profile", ".bash_logout", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".profile"], comment: "#",
+        servers: [["bash-language-server", "start"]], install: "npm install -g bash-language-server" },
+    Language { id: "html", name: "HTML", ends: ["html", "htm"],
+        servers: [["vscode-html-language-server", "--stdio"]], roots: ["package.json"], install: "npm install -g vscode-langservers-extracted" },
+    Language { id: "css", name: "CSS", ends: ["css"],
+        servers: [["vscode-css-language-server", "--stdio"]], roots: ["package.json"], install: "npm install -g vscode-langservers-extracted" },
+    Language { id: "scss", name: "SCSS", ends: ["scss"], comment: "//",
+        servers: [["vscode-css-language-server", "--stdio"]], roots: ["package.json"], install: "npm install -g vscode-langservers-extracted" },
+    Language { id: "less", name: "Less", ends: ["less"], comment: "//",
+        servers: [["vscode-css-language-server", "--stdio"]], roots: ["package.json"], install: "npm install -g vscode-langservers-extracted" },
+    Language { id: "json", name: "JSON", ends: ["json"],
+        servers: [["vscode-json-language-server", "--stdio"]], roots: ["package.json"], install: "npm install -g vscode-langservers-extracted" },
+    Language { id: "jsonc", name: "JSON with Comments", ends: ["jsonc"], files: ["tsconfig.json", "jsconfig.json"], comment: "//",
+        servers: [["vscode-json-language-server", "--stdio"]], roots: ["package.json"], install: "npm install -g vscode-langservers-extracted" },
+    Language { id: "yaml", name: "YAML", ends: ["yaml", "yml"], comment: "#",
+        servers: [["yaml-language-server", "--stdio"]], install: "npm install -g yaml-language-server" },
+    Language { id: "toml", name: "TOML", ends: ["toml"], files: [".gitconfig", ".editorconfig"], comment: "#",
+        servers: [["taplo", "lsp", "stdio"]], roots: [".taplo.toml", "taplo.toml"], install: "brew install taplo" },
+    Language { id: "xml", name: "XML", ends: ["xml", "svg", "xsl", "xslt", "xsd", "plist", "csproj"] },
+    Language { id: "markdown", name: "Markdown", ends: ["md", "markdown", "mdown", "mkd"], files: ["readme"],
+        servers: [["marksman", "server"]], roots: [".marksman.toml", ".git"], install: "brew install marksman" },
+    Language { id: "vue", name: "Vue", ends: ["vue"],
+        servers: [["vue-language-server", "--stdio"]], roots: ["package.json"], install: "npm install -g @vue/language-server" },
+    Language { id: "svelte", name: "Svelte", ends: ["svelte"],
+        servers: [["svelteserver", "--stdio"]], roots: ["svelte.config.js", "package.json"], install: "npm install -g svelte-language-server" },
+    Language { id: "dockerfile", name: "Dockerfile", ends: ["dockerfile", "containerfile"], files: ["dockerfile", "containerfile"], comment: "#",
+        servers: [["docker-langserver", "--stdio"]], roots: ["compose.yaml", "compose.yml", "docker-compose.yml", "Dockerfile"], install: "npm install -g dockerfile-language-server-nodejs" },
+    Language { id: "makefile", name: "Makefile", ends: ["mk", "mak"], files: ["makefile", "gnumakefile"], comment: "#",
+        roots: ["GNUmakefile", "Makefile", "makefile"] },
+    Language { id: "terraform", name: "Terraform", ends: ["tf", "tfvars", "hcl"], comment: "#",
+        servers: [["terraform-ls", "serve"]], roots: [".terraform.lock.hcl", ".terraform", "main.tf"], install: "brew install hashicorp/tap/terraform-ls" },
+    Language { id: "graphql", name: "GraphQL", ends: ["graphql", "graphqls", "gql"], comment: "#",
+        roots: [".graphqlrc", ".graphqlrc.yml", "graphql.config.js", "graphql.config.ts"] },
+    Language { id: "sql", name: "SQL", ends: ["sql", "tsql", "psql", "plsql"], comment: "--" },
+    Language { id: "diff", name: "Diff", ends: ["diff", "patch", "udiff"] },
+]
+
+pub fn language(id: str) -> Option<u64> {
+    for i in 0..LANGUAGES.len() {
+        if LANGUAGES[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn lang_of(path: str) -> str {
+    let name = std.text.ascii_lower_str(std.path.file_name_in(.Windows, path) ?? "")
+    for lang in LANGUAGES {
+        if lang.files.contains(name) { return lang.id.clone() }
+    }
+    let end = std.path.extension(name) ?? ""
+    for lang in LANGUAGES {
+        if lang.ends.contains(end) { return lang.id.clone() }
+    }
+    ""
+}
+
+pub fn servers_for(id: str) -> Vec<Vec<str>> {
+    let .Some(i) = language(id) else { return [] }
+    LANGUAGES[i].servers.clone()
+}
+
+pub fn comment_of(id: str) -> str {
+    let .Some(i) = language(id) else { return "" }
+    LANGUAGES[i].comment.clone()
+}
+
+/// Find the nearest project marker, stopping at `folder` when it contains `path`.
+pub fn project_root(path: str, folder: str, roots: [str]) -> str needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let file = std.path.normalize_in(flavor, path)
+    let top = std.path.normalize_in(flavor, folder)
+    let within = folder != "" && std.path.is_under_in(flavor, file, top)
+    let own = std.path.normalize_in(flavor, std.path.parent_in(flavor, file) ?? ".")
+    let at = own.clone()
+    while true {
+        for root in roots {
+            if std.sys.Fs.exists(std.path.join_in(flavor, at, root)) ?? false { return at }
+        }
+        if within && !std.path.is_under_in(flavor, at, top) { break }
+        // A root, `.` or a leading `..` has no lexical parent to search.
+        if (std.path.file_name_in(flavor, at) ?? "") == "" { break }
+        let parent = std.path.parent_in(flavor, at) ?? break
+        let next = std.path.normalize_in(flavor, parent)
+        if next == at { break }
+        at = if next.is_empty() { "." } else { next.clone() }
+    }
+    if within || (folder != "" && top == "." && at == ".") { folder.clone() } else { own }
+}

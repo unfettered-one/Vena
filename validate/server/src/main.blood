@@ -1,0 +1,230 @@
+namespace vena_fake_server
+
+struct Server {
+    docs: Map<str, Document>,
+    log: Option<str>,
+    once: Option<str>,
+    full: bool,
+    trouble: Trouble = .None,
+}
+
+@derive(Copy)
+enum Trouble { None, Crash, Garbage, Slow, Deaf }
+
+fn trouble_counts(text: str) -> [u64; 4] {
+    let counts = [0u64, 0u64, 0u64, 0u64]
+    for word in words(text) {
+        match text[word.start..word.end] {
+            "CRASH" => counts[0] += 1,
+            "GARBAGE" => counts[1] += 1,
+            "SLOW" => counts[2] += 1,
+            "DEAF" => counts[3] += 1,
+            _ => {},
+        }
+    }
+    counts
+}
+
+fn added_trouble(before: str, after: str) -> Trouble {
+    let old = trouble_counts(before)
+    let new = trouble_counts(after)
+    let kinds = [Trouble.Crash, Trouble.Garbage, Trouble.Slow, Trouble.Deaf]
+    for i in 0..4 {
+        if new[i] > old[i] { return kinds[i] }
+    }
+    .None
+}
+
+fn initialization(full: bool) -> str {
+    let change: u64 = if full { 1 } else { 2 }
+    let sync = "\"textDocumentSync\":{\"openClose\":true,\"change\":$change,\"save\":{\"includeText\":true}}"
+    let providers = r#""completionProvider":{},"hoverProvider":true,"definitionProvider":true,
+        "referencesProvider":true,"renameProvider":true,"documentFormattingProvider":true,
+        "codeActionProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]}"#
+    "{\"capabilities\":{\"positionEncoding\":\"utf-16\",$sync,$providers}}"
+}
+
+fn log_event(log: Option<str>, event: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(path) = log else { return }
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer { std.sys.Fs.close_quiet(move fd) }
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$event\n"))?
+}
+
+fn send(s: Server, body: str) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if s.trouble is .Slow { std.time.sleep(std.time.millis(1500)) }
+    std.sys.Stdio.write_out(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))?
+}
+
+fn publish(s: Server, uri: str, doc: Document, mismatch: bool = false) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let items = std.json.encode(diagnostics(doc.text, mismatch))
+    send(s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(uri)},\"version\":${doc.version},\"diagnostics\":$items}}")?
+}
+
+fn read_length(bytes: [u8]) -> Option<u64> {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+    let size: Option<u64> = .None
+    for line in text.split("\r\n") {
+        let colon = line.find(":") catch { NotFound { .. } => return .None }
+        if !std.text.eq_ignore_ascii_case(line[0..colon], "Content-Length") { continue }
+        if size.is_some() { return .None }
+        let n = std.num.parse_u64(line[colon + 1..line.len()].trim()) catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .None,
+        }
+        if n == 0 || n > 16_777_216 { return .None }
+        size = .Some(n)
+    }
+    size
+}
+
+fn read_message(mut input: std.bytes.Bytes) -> Option<Vec<u8>> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let separator = std.bytes.of_str("\r\n\r\n")
+    let start: u64 = 0
+    let length: u64 = 0
+    loop {
+        let bytes = input.view_of()
+        if length == 0 {
+            let limit = std.num.min(bytes.len, 8196)
+            let end = std.bytes.find(bytes, 0, limit, separator)
+            if end < limit {
+                let .Some(n) = read_length(bytes[0..end]) else { fail std.sys.io(.Invalid, "LSP header") }
+                start = end + 4
+                length = n
+            } else if limit == 8196 {
+                fail std.sys.io(.Invalid, "LSP header")
+            }
+        }
+        if length != 0 && bytes.len >= start + length {
+            let body = bytes[start..start + length].to_vec()
+            input.consume(start + length)
+            return .Some(body)
+        }
+        if std.sys.Stdio.read_in(mut input)? == 0 { return .None }
+    }
+}
+
+fn changed_text(text: str, params: std.json.Cursor, watch: bool) -> (str, Trouble) fails { std.json.Bad } {
+    let changes = params.field("contentChanges")?
+    let result = text.clone()
+    let trouble = Trouble.None
+    while changes.next_elem()? is .Some(change) {
+        let range: Option<Range> = if change.get_field("range")? is .Some(value) { .Some(value.decode<Range>()?) } else { .None }
+        let next = apply_edit(result, range, change.field("text")?.as_str()?)
+        if watch && trouble is .None { trouble = added_trouble(result, next) }
+        result = next
+    }
+    (result, trouble)
+}
+
+fn update(mut s: Server, method: str, params: std.json.Cursor) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.json.Bad, std.sys.IoError } {
+    let target = params.field("textDocument")?
+    let uri = target.field("uri")?.as_str()?
+    let version = target.field("version")?.as_i64()?
+    let previous = if s.docs.get_view(uri) is .Some(doc) { doc.text.clone() } else { "" }
+    let watch = s.trouble is .None
+    let (text, trouble) = if method == "textDocument/didOpen" {
+        let text = target.field("text")?.as_str()?
+        let restart = if watch && s.once is .Some(path) { std.sys.Fs.exists(path)? } else { false }
+        let added = if watch && !restart { added_trouble(previous, text) } else { Trouble.None }
+        (text, added)
+    } else {
+        changed_text(previous, params, watch)?
+    }
+
+    if !(trouble is .None) {
+        s.trouble = trouble
+        if s.once is .Some(path) {
+            let fd = std.sys.Fs.open(path, .ReadCreate)?
+            std.sys.Fs.close(move fd)?
+        }
+        match trouble {
+            .Crash => return .Some(3),
+            .Garbage => std.sys.Stdio.write_out(std.bytes.of_str("this is not an LSP header\r\n\r\n"))?,
+            .Deaf => while s.trouble is .Deaf { std.time.sleep(std.time.millis(60_000)) },
+            _ => {},
+        }
+    }
+    let doc = Document { text, version }
+    publish(s, uri, doc)?
+    s.docs.insert(uri, doc)
+    .None
+}
+
+fn saved(s: Server, params: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.json.Bad, std.sys.IoError } {
+    let uri = params.field("textDocument")?.field("uri")?.as_str()?
+    let .Some(doc) = s.docs.get_view(uri) else { return }
+    let mismatch = params.field("text")?.as_str()? != doc.text
+    log_event(s.log, if mismatch { "SYNC-MISMATCH" } else { "SYNC-OK" })?
+    if mismatch { publish(s, uri, doc, true)? }
+}
+
+fn request(s: Server, method: str, msg: std.json.Cursor) -> str fails { std.json.Bad } {
+    match method {
+        "initialize" => initialization(s.full),
+        "shutdown" => "null",
+        "textDocument/definition" | "textDocument/references" | "textDocument/rename" |
+        "textDocument/formatting" | "textDocument/codeAction" | "textDocument/completion" |
+        "textDocument/hover" | "textDocument/signatureHelp" => document_reply(s.docs, method, msg.field("params")?)?,
+        _ => "",
+    }
+}
+
+fn dispatch(mut s: Server, body: [u8]) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.json.Bad, std.sys.IoError } {
+    let msg = std.json.Cursor.new(body)
+    let .Some(method) = msg.opt_str("method")? else { return .None }
+    log_event(s.log, method)?
+    match method {
+        "exit" => return .Some(0),
+        "textDocument/didOpen" | "textDocument/didChange" => return update(mut s, method, msg.field("params")?)?,
+        "textDocument/didSave" => saved(s, msg.field("params")?)?,
+        "textDocument/didClose" => {
+            let uri = msg.field("params")?.field("textDocument")?.field("uri")?.as_str()?
+            let _ = s.docs.shift_remove(uri)
+        },
+        _ => {
+            let .Some(id) = msg.get_field("id")? else { return .None }
+            let id = std.text.from_utf8_lossy(id.raw()?)
+            let result = request(s, method, msg) catch {
+                std.json.Bad { .. } => {
+                    send(s, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}")?
+                    return .None
+                },
+            }
+            if result.is_empty() {
+                send(s, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")?
+            } else {
+                send(s, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")?
+            }
+        },
+    }
+    .None
+}
+
+fn serve(mut s: Server) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let incoming = std.bytes.Bytes.new()
+    while read_message(mut incoming)? is .Some(body) {
+        let code = dispatch(mut s, body) catch { std.json.Bad { .. } => .None, _ => ? }
+        if code is .Some(exit_code) { return exit_code }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let server = Server {
+            docs: Map.new(),
+            log: std.sys.Env.var("FAKE_LOG"),
+            once: std.sys.Env.var("FAKE_ONCE"),
+            full: std.sys.Env.var("FAKE_SYNC") == .Some("full"),
+        }
+        if server.log.is_some() {
+            let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return 1 }
+            log_event(server.log, "start ${std.os.current_pid()} $cwd") catch { std.sys.IoError { .. } => return 1 }
+        }
+        let code = serve(mut server) catch { std.sys.IoError { .. } => 1 }
+        log_event(server.log, "end") catch { std.sys.IoError { .. } => return 1 }
+        code
+    }
+}

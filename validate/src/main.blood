@@ -1,4 +1,5 @@
 /// Runs every check and says which ones fail. `--code` leaves out the ones that open the app.
+/// `--limits` measures the existing macOS app bundle without rebuilding it.
 namespace vena_validate
 
 struct Report { passed: u64 = 0, failed: Vec<str> = [] }
@@ -39,24 +40,35 @@ fn Report.runs(mut r: Report, name: str, words: Vec<str>, cwd: str) -> bool need
     }
 }
 
+fn build_app(mut r: Report, root: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let _ = r.runs("code compiles", ["blood", "check"], root)
+    let _ = r.runs("lint", ["blood", "lint"], root)
+    let _ = r.runs("tests", ["/usr/bin/env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "vena.*"], root)
+    let _ = r.runs("benchmark summarizer compiles", ["blood", "check"], "$root/bench")
+    std.sys.Fs.make_dir_all("$root/build") catch { std.sys.IoError { .. } => r.add("build folder", false) }
+    let built = r.runs("release build", ["blood", "build", "--strip-blame", "-o", "build/vena"], root)
+    built && std.os.target() is .MacOs && r.runs("app bundle", ["tools/bundle-mac.sh", "build/vena"], root)
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let root = if std.sys.Fs.exists("tools/bundle-mac.sh") catch { std.sys.IoError { .. } => false } { "." } else { ".." }
-        let code_only = std.sys.Env.arg(0) == .Some("--code")
+        let app = "$root/build/Vena.app/Contents/MacOS/Vena"
+        let mode = std.sys.Env.arg(0)
         let r = Report {}
-        let _ = r.runs("code compiles", ["blood", "check"], root)
-        let _ = r.runs("lint", ["blood", "lint"], root)
-        let _ = r.runs("tests", ["/usr/bin/env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "vena.*"], root)
-        let _ = r.runs("benchmark summarizer compiles", ["blood", "check"], "$root/bench")
-        std.sys.Fs.make_dir_all("$root/build") catch { std.sys.IoError { .. } => r.add("build folder", false) }
-        let built = r.runs("release build", ["blood", "build", "--strip-blame", "-o", "build/vena"], root)
-        if std.os.target() is .MacOs {
-            let bundled = built && r.runs("app bundle", ["tools/bundle-mac.sh", "build/vena"], root)
-            if bundled && !code_only {
-                provide { MacKeys } { app_checks(mut r, "$root/build/Vena.app/Contents/MacOS/Vena") }
-            }
+        if mode == .Some("--limits") {
+            if std.os.target() is .MacOs {
+                provide { MacKeys, MacWindows } { limit_checks(mut r, app) }
+            } else { r.add("app limits require macOS", false) }
+        } else {
+            let bundled = build_app(mut r, root)
+            if bundled && mode != .Some("--code") {
+                provide { MacKeys, MacWindows } {
+                    app_checks(mut r, app)
+                    limit_checks(mut r, app)
+                }
+            } else { std.sys.Stdio.eprintln("----  the running app wasn't checked") }
         }
-        if code_only || !(std.os.target() is .MacOs) { std.sys.Stdio.eprintln("----  the running app wasn't checked") }
         std.sys.Stdio.eprintln("\n${r.passed} passed, ${r.failed.len()} failed")
         for name in r.failed { std.sys.Stdio.eprintln("  $name") }
         if r.failed.is_empty() { 0 } else { 1 }

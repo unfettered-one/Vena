@@ -8,7 +8,7 @@ pub fn menu_bar() -> str {
         ("File", [.Some(.NewFile), .Some(.MakeFile), .Some(.NewFolder), .None, .Some(.OpenFile), .Some(.OpenFolder), .Some(.CloseFolder), .None, .Some(.Save), .Some(.SaveAs), .Some(.SaveAll), .None, .Some(.CloseTab)])
         ("Edit", [.None, .Some(.Find), .Some(.Search), .None, .Some(.Comment)])
         ("View", [.Some(.Palette), .None, .Some(.ToggleSide), .Some(.ShowFiles), .Some(.ToggleTerm)])
-        ("Go", [.Some(.GoFile), .Some(.GoLine), .None, .Some(.Define), .Some(.Describe), .Some(.NextProblem), .None, .Some(.NextTab), .Some(.LastTab)])
+        ("Go", [.Some(.GoFile), .Some(.GoLine), .None, .Some(.Define), .Some(.Describe), .Some(.NextProblem), .Some(.ShowProblems), .None, .Some(.NextTab), .Some(.LastTab)])
         ("Terminal", [.Some(.NewTerm)])
     ]
     for (name, items) in menus {

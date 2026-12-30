@@ -39,7 +39,7 @@ fn App.take_hint(mut s: App, i: u64) {
 /// Takes what a language server said.
 fn App.hear(mut s: App, move news: vena.LspNews) needs { std.sys.Fs } {
     match move news {
-        .Problems { path, list } => s.problems.insert(move path, move list)
+        .Problems { path, list } => s.set_problems(move path, move list)
         .Items { id, list } => if id == s.wait_items {
             s.hints = .Some(Hints { items: move list })
             s.sift()

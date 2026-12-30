@@ -29,6 +29,7 @@ priv fn lex_rules(mode: LexMode) -> LexRules {
         .Dockerfile => LexRules {},
         .Terraform => LexRules { line: "//", also_hash: true, block: "/*", close: "*/" },
         .Graphql => LexRules { line: "#", capitals: true, triple: true },
+        .Jsonc => LexRules { line: "//", block: "/*", close: "*/" },
         _ => LexRules {},
     }
 }
@@ -52,7 +53,9 @@ priv fn lex_code(mut l: Lexer, line: str, mut out: Vec<syntax.Span>) {
         } else if lex_code_open(mut l.open, rules, l.active, line, mut at) {
             let run = lex_code_resume(mut l.open, rules, l.active, line, at)
             at = run.end
-            tone = run.tone
+            tone = if l.active is .Jsonc && run.tone is .StringLit && lex_byte(bytes, lex_spaces(bytes, at)) == ':' {
+                .Property
+            } else { run.tone }
         } else if (rules.line.len() > 0 && b == rules.line.byte(0) && std.text.matches_at(line, at, rules.line))
                 || (b == '#' && (rules.also_hash || (l.active is .Dockerfile && at == first))) {
             at = bytes.len()

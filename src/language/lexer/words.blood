@@ -98,6 +98,10 @@ priv fn lex_words(mode: LexMode, word: str) -> syntax.Tone {
             "directive" | "enum" | "extend" | "fragment" | "implements" | "input" | "interface" | "mutation" | "on" | "query" | "repeatable" | "scalar" | "schema" | "subscription" | "type" | "union" => .Keyword,
             _ => .Plain,
         },
+        .Jsonc => match word {
+            "true" | "false" | "null" => .Constant,
+            _ => .Plain,
+        },
         _ => .Plain,
     }
 }

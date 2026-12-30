@@ -76,9 +76,11 @@ pub fn Servers.close(move x: Servers) needs { std.sys.Process } {
 
 /// Sends what changed and takes what came. Returns whether the window has something new to show.
 pub fn Servers.step(mut x: Servers, mut s: App) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let cleared = false
     if x.folder != s.folder {
         x.halt()
         x.folder = s.folder.clone()
+        cleared = !s.problem_rows.is_empty()
         s.problems = Map.new()
     }
     x.held = false
@@ -142,7 +144,7 @@ pub fn Servers.step(mut x: Servers, mut s: App) -> bool needs { std.sys.Process,
         for path in gone {
             x.list[k].lsp.closed(path)
             let _ = x.list[k].sent.remove(path)
-            let _ = s.problems.remove(path)
+            if s.problems.remove(path) is .Some(_) { cleared = true }
         }
         let before = news.len()
         x.list[k].lsp.pump(mut news)
@@ -153,7 +155,8 @@ pub fn Servers.step(mut x: Servers, mut s: App) -> bool needs { std.sys.Process,
             }
         }
     }
-    let any = !news.is_empty()
+    if cleared { s.refresh_problems() }
+    let any = cleared || !news.is_empty()
     for n in move news { s.hear(move n) }
     any
 }

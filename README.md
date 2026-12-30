@@ -30,6 +30,8 @@ blood run
 
 This checks the code, runs all tests, builds the app, then opens it and types into it for about a minute. Leave the window alone while it runs. macOS may ask you to allow your terminal under Privacy & Security > Accessibility. To leave out the part that opens the app, run `blood run -- --code`.
 
+To run only the macOS performance checks against the existing `build/Vena.app`, run `blood run -- --limits`.
+
 Run it before each commit. When you add a feature, add its check: a test next to the code in `src/`, and a step in `validate/src/app.blood` if it needs the real app.
 
 ## Find your way around

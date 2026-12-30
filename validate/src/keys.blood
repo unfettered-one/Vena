@@ -2,17 +2,17 @@
 namespace vena_validate
 
 @repr(transparent)
-@derive(Copy) struct Event { priv raw: u64 }
+@derive(Copy) struct CFRef { priv raw: u64 }
 
 @repr(transparent)
 @derive(Copy) struct Source { priv raw: u64 }
 
 extern service MacKeys {
-    fn event(source: Option<Source>, code: u16, down: bool) -> Option<Event> = "CGEventCreateKeyboardEvent"
-    fn flags(e: Event, flags: u64) -> () = "CGEventSetFlags"
-    fn text(e: Event, count: u64, @ptr units: [u16]) -> () = "CGEventKeyboardSetUnicodeString"
-    fn post(pid: i32, e: Event) -> () = "CGEventPostToPid"
-    fn release(e: Event) -> () = "CFRelease"
+    fn event(source: Option<Source>, code: u16, down: bool) -> Option<CFRef> = "CGEventCreateKeyboardEvent"
+    fn flags(e: CFRef, flags: u64) -> () = "CGEventSetFlags"
+    fn text(e: CFRef, count: u64, @ptr units: [u16]) -> () = "CGEventKeyboardSetUnicodeString"
+    fn post(pid: i32, e: CFRef) -> () = "CGEventPostToPid"
+    fn release(e: CFRef) -> () = "CFRelease"
 }
 
 const CMD: u64 = 0x100000

@@ -125,26 +125,65 @@ test "an edit invalidates later lexer checkpoints without losing multiline state
     c.warm(130)
     let lexer = c.lexer_at(129)
     let spans: Vec<syntax.Span> = []
-    syntax.lex_line(mut lexer, "word", mut spans)
+    c.highlight(129, mut lexer, mut spans)
     assert spans[0].tone == .Comment
     code_test_act(mut c, .Select { from: 0, to: 2 })
     code_test_act(mut c, .Paste { text: "ok" })
     lexer = c.lexer_at(129)
-    syntax.lex_line(mut lexer, "word", mut spans)
+    c.highlight(129, mut lexer, mut spans)
     assert spans[0].tone != .Comment
     code_test_act(mut c, .Undo)
     c.warm(129)
     lexer = c.lexer_at(129)
-    syntax.lex_line(mut lexer, "word", mut spans)
+    c.highlight(129, mut lexer, mut spans)
     assert spans[0].tone == .Comment
     c.lang = "python"
     lexer = c.lexer_at(129)
-    syntax.lex_line(mut lexer, "word", mut spans)
+    c.highlight(129, mut lexer, mut spans)
     assert spans[0].tone != .Comment
     c.warm(129)
     lexer = c.lexer_at(129)
-    syntax.lex_line(mut lexer, "word", mut spans)
+    c.highlight(129, mut lexer, mut spans)
     assert spans[0].tone != .Comment
+}
+
+priv fn expect_code_tone(c: Code, row: u64, token: str, tone: syntax.Tone) needs { std.r#test.Asserts } {
+    let lexer = c.lexer_at(row)
+    let spans: Vec<syntax.Span> = []
+    c.highlight(row, mut lexer, mut spans)
+    let (a, b) = c.line(row)
+    lexer_has(c.text[a..b], spans, token, tone)
+}
+
+test "the editor colors Go, CSS and Markdown" {
+    let go = Code.of("package main\nfunc main() { fmt.Println(42) }", "go")
+    expect_code_tone(go, 1, "Println", .Function)
+    let css = Code.of(".card {\n  color: #fed\n}", "css")
+    expect_code_tone(css, 1, "color", .Property)
+    let md = Code.of("# Heading\nRead [docs](/help)", "markdown")
+    expect_code_tone(md, 1, "[docs](/help)", .Function)
+}
+
+test "the editor resumes fenced Go and returns to Markdown after a checkpoint" {
+    let c = Code.of("```go\n/*\n${"word\n".repeat(64)}*/\nfunc main() {}\n```\n# Heading", "markdown")
+    c.warm(69)
+    expect_code_tone(c, 65, "word", .Comment)
+    expect_code_tone(c, 67, "func", .Keyword)
+    expect_code_tone(c, 68, "```", .Info)
+    expect_code_tone(c, 69, "#", .Keyword)
+}
+
+test "the editor skips oversized lines during highlighting and checkpoint replay" {
+    let long = "*/${"x".repeat(19_999)}"
+    let c = Code.of("/*\n$long\n${"word\n".repeat(64)}*/", "go")
+    let lexer = c.lexer_at(1)
+    let spans: Vec<syntax.Span> = []
+    c.highlight(1, mut lexer, mut spans)
+    assert spans.len() == 1
+    assert spans[0].tone == .Plain && spans[0].start == 0 && spans[0].end == long.len()
+    expect_code_tone(c, 65, "word", .Comment)
+    c.warm(65)
+    expect_code_tone(c, 65, "word", .Comment)
 }
 
 test "paired typing wraps selections, skips closers, and splits braces" {
@@ -204,13 +243,13 @@ test "pointer and byte positions stay at valid UTF-8 boundaries" {
     assert col == 5
 }
 
-test "bracket search stops at its byte limit and language lookup uses lexer names" {
+test "bracket search stops at its byte limit and language lookup uses LSP IDs" {
     let c = Code.of("(${"x".repeat(100_000)})", "")
     assert c.pair() == .None
     code_test_act(mut c, .Select { from: c.text.len(), to: c.text.len() })
     assert c.pair() == .None
-    assert lang_of("C:\\Source\\File.TSX") == "tsx"
-    assert lang_of("./.bashrc") == "sh"
+    assert lang_of("C:\\Source\\File.TSX") == "typescriptreact"
+    assert lang_of("./.bashrc") == "shellscript"
     assert lang_of("foo.py") == "python"
     assert lang_of("foo.unknown") == ""
 }

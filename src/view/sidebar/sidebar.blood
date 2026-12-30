@@ -1,4 +1,3 @@
-/// The sidebar: the folder tree, or the results of a search.
 namespace vena.app
 
 priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
@@ -9,11 +8,16 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             v.space()
             mark(mut v, l, "files", "Files", "folder", s.side is .Files, .Show(.Files))
             mark(mut v, l, "search", "Search in folder", "magnifyingglass", s.side is .Search, .Show(.Search))
+            mark(mut v, l, "problems", "Problems", "exclamationmark.triangle", s.side is .Problems, .Show(.Problems))
             mark(mut v, l, "hide", "Hide the sidebar", "sidebar.left", false, .Do(.ToggleSide))
         }
         let head = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } })
         v.row("head", ui.Box { h: .Fixed(HEAD_H), gap: 1.0, align: .Center, style: head }) { mut v =>
-            v.text_box("name", vena.base(s.folder), .Fill, .Fixed(17.0), words(mut v, l.soft, 12.5, ui.FACE_SEMIBOLD))
+            let name = if s.side is .Problems { if s.places is .Some(places) { places.title.clone() } else { s.problem_count.clone() } } else { vena.base(s.folder) }
+            v.text_box("name", name, .Fill, .Fixed(17.0), words(mut v, l.soft, 12.5, ui.FACE_SEMIBOLD))
+            if s.side is .Problems && s.places is .Some(_) {
+                mark(mut v, l, "back", "Back to Problems", "chevron.left", false, .BackToProblems)
+            }
             if s.side is .Files {
                 mark(mut v, l, "file", "New file", "doc.badge.plus", false, .Do(.MakeFile))
                 mark(mut v, l, "folder", "New folder", "folder.badge.plus", false, .Do(.NewFolder))
@@ -30,50 +34,53 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
     }
 }
 
-/// The rows of either list. One handler takes the pointer for all of them, so a drag can cross rows.
+/// One pointer handler covers the list, so a file drag can cross rows.
 priv fn rows(s: App, mut v: ui.View<Msg>, lay: Lay) {
     let count = s.row_count()
-    let files = s.side is .Files
-    let top = if files { s.slide } else { s.slid }
+    let top = match s.side { .Files => s.slide, .Search => s.slid, .Problems => s.problem_top }
     v.stack("rows", ui.Box { h: .Fixed(lay.rows_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let first = std.num.min((top / ROW_H).to_u64(), count)
         let end = std.num.min(first + (lay.rows_h / ROW_H).to_u64() + 2, count)
         let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * ROW_H - top, sticky: .None, count }
         v.list("list", ui.Box.fill(), at) { mut v =>
             for i in first..end {
-                if !files { hit(s, mut v, i); continue }
-                if s.sifting() { sifted(s, mut v, i); continue }
-                match s.row(i) { .Make => maker(s, mut v), .Node(k) => node(s, mut v, i, k) }
+                match s.side {
+                    .Files if s.sifting() => sifted(s, mut v, i)
+                    .Files => match s.row(i) { .Make => maker(s, mut v), .Node(k) => node(s, mut v, i, k) }
+                    .Search => hit(s, mut v, i)
+                    .Problems => problem_hit(s, mut v, i)
+                }
             }
         }
     }
     let typed: Option<u64> = if s.files.making is .Some(m) { if m.old.is_empty() { s.make_row() } else { s.tree.find(m.old) } } else { .None }
-    let (over, held) = (s.files.over, s.files.carry is .Some(_))
-    v.on_input({ move e => rows_input(move e, files, top, count, typed, over, held) })
+    let (side, over, held) = (s.side, s.files.over, s.files.carry is .Some(_))
+    v.on_input({ move e => rows_input(move e, side, top, count, typed, over, held) })
 }
 
-priv fn rows_input(move e: ui.InputEvent, files: bool, top: f32, count: u64, typed: Option<u64>, over: Option<u64>, held: bool) -> ui.Reply<Msg> {
+priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, typed: Option<u64>, over: Option<u64>, held: bool) -> ui.Reply<Msg> {
     let i = if e.y + top < 0.0 { 0 } else { ((e.y + top) / ROW_H).to_u64() }
     let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
-    match e.kind {
-        .Wheel { dy, .. } => .Send(.Slide(dy))
-        .Down { button, clicks } => {
+    match (side, e.kind) {
+        (_, .Wheel { dy, .. }) => .Send(.Slide(dy))
+        (.Search, .Down { .. }) if i < count => .Send(.Hit(i))
+        (.Problems, .Down { .. }) if i < count => .Send(.GoProblem(i))
+        (.Files, .Down { button, clicks }) => {
             if typed == .Some(i) { return .Pass }
-            if !files { return if i < count { .Send(.Hit(i)) } else { .Pass } }
             if button is .Right { .Send(.TreeMenu { i, x, y }) } else { .Send(.TreeDown { i, clicks, mods: e.mods, x, y }) }
         }
-        .Move => {
-            if held { return .Send(.TreeMove { i, x, y }) }
+        (.Files, .Move) if held => .Send(.TreeMove { i, x, y })
+        (_, .Move) => {
             let now: Option<u64> = if i < count { .Some(i) } else { .None }
             if now == over { .Pass } else { .Send(.Over(now)) }
         }
-        .Up { button: .Left } => if held { .Send(.TreeUp { copy: if vena.MAC { e.mods.opt } else { e.mods.ctrl } }) } else { .Pass }
-        .Cancel => .Send(.TreeStop)
-        .Leave => .Send(.Over(.None))
-        .Focus => .Send(.TreeFocus(true))
-        .Blur => .Send(.TreeFocus(false))
-        .Key { key, .. } => if files && tree_takes(key, e.mods) { .Send(.TreeKey(key, e.mods)) } else { .Pass }
-        .Text { text } => if files { .Send(.TreeLetter(text.clone())) } else { .Pass }
+        (_, .Leave) => .Send(.Over(.None))
+        (.Files, .Up { button: .Left }) if held => .Send(.TreeUp { copy: if vena.MAC { e.mods.opt } else { e.mods.ctrl } })
+        (.Files, .Cancel) => .Send(.TreeStop)
+        (.Files, .Focus) => .Send(.TreeFocus(true))
+        (.Files, .Blur) => .Send(.TreeFocus(false))
+        (.Files, .Key { key, .. }) if tree_takes(key, e.mods) => .Send(.TreeKey(key, e.mods))
+        (.Files, .Text { text }) => .Send(.TreeLetter(text.clone()))
         _ => .Pass
     }
 }

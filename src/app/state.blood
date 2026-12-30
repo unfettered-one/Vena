@@ -2,7 +2,9 @@
 namespace vena.app
 
 @derive(Copy, Eq)
-pub enum Side { Files, Search }
+pub enum Side { Files, Search, Problems }
+
+struct Places { title: str, list: Vec<vena.Place> }
 
 @derive(Copy, Eq)
 pub enum List { Files, Commands, Line }
@@ -66,6 +68,8 @@ pub enum Msg {
     Seek(str)
     SeekExact
     Hit(u64)
+    GoProblem(u64)
+    BackToProblems
     Term(u64)
     TermInput(ui.terminal.PaneInput)
     /// A trackpad scrolls by parts of a line, and the terminal keeps what is left over.
@@ -165,6 +169,10 @@ pub struct App {
     wait_text: u64 = 0
     hints: Option<Hints> = .None
     problems: Map<str, Vec<vena.Problem>> = Map.new()
+    problem_rows: Vec<vena.Problem> = []
+    problem_count: str = "No problems"
+    problem_top: f32 = 0.0
+    places: Option<Places> = .None
     branch: str = ""
     /// How git sees each changed file, and the folders above it.
     marks: Map<str, vena.Mark> = Map.new()

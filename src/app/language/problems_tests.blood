@@ -1,0 +1,93 @@
+namespace vena.app
+
+priv fn diagnostic(path: str, row: u64, col: u64, level: vena.Level) -> vena.Problem {
+    vena.Problem { path: path.clone(), row, col, end_row: row, end_col: col + 1, level, text: "First line\nSecond line" }
+}
+
+priv fn Stage.click_problem(mut t: Stage, i: u64) needs { std.sys.Fs } {
+    t.click(120.0, BAR_H + HEAD_H + (i.to_f32() + 0.5) * ROW_H - t.app.problem_top)
+}
+
+priv fn Stage.text_is(t: Stage, id: ui.Id, expected: str) -> bool {
+    let decl = t.scene.slab.v.decl
+    let .Some(node) = decl.find(id) else { return false }
+    let at = decl.text_at[node.to_u64()].to_u64()
+    let len = decl.text_len[node.to_u64()].to_u64()
+    if len != expected.len() { return false }
+    for i in 0..len { if decl.bytes[at + i] != expected.byte(i) { return false } }
+    true
+}
+
+test "the Problems tab orders diagnostics and opens the clicked position" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        let plan = "/work/plan.txt"
+        let source = "/work/src/app.ts"
+        t.app.hear(.Problems { path: source.clone(), list: [diagnostic(source, 0, 0, .Error)] })
+        t.app.hear(.Problems { path: plan.clone(), list: [diagnostic(plan, 1, 0, .Warning), diagnostic(plan, 1, 2, .Error)] })
+        t.letter('m', CMD_SHIFT)
+        assert t.app.side is .Problems && t.app.side_on
+        let head = side_id().child("head").child("name")
+        let first = rows_id().child("list").index(0).child("in")
+        assert t.text_is(head, "2 errors, 1 warning")
+        assert t.text_is(first.child("where"), "plan.txt:2")
+        assert t.text_is(first.child("line"), "First line Second line")
+        assert t.app.row_count() == 3
+        t.click_problem(0)
+        assert t.doc().path == plan && t.doc().code.caret == 6
+        t.click_problem(1)
+        assert t.doc().path == plan && t.doc().code.caret == 4
+        t.click_problem(2)
+        assert t.doc().path == source && t.doc().code.caret == 0
+        t.app.hear(.Problems { path: plan, list: [] })
+        t.app.hear(.Problems { path: source, list: [] })
+        t.paint()
+        assert t.app.row_count() == 0 && t.text_is(head, "No problems")
+    }
+}
+
+test "the Problems tab breaks ties by row and column" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        let path = "/work/plan.txt"
+        t.app.hear(.Problems { path, list: [diagnostic(path, 1, 0, .Error), diagnostic(path, 0, 2, .Error), diagnostic(path, 0, 1, .Error)] })
+        t.letter('M', CMD_SHIFT)
+        t.click_problem(0)
+        assert t.doc().code.caret == 1
+        t.click_problem(1)
+        assert t.doc().code.caret == 2
+        t.click_problem(2)
+        assert t.doc().code.caret == 4
+    }
+}
+
+test "places use the Problems tab and Back restores diagnostics" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        let path = "/work/plan.txt"
+        t.edit(path)
+        t.app.hear(.Problems { path: path.clone(), list: [diagnostic(path, 0, 0, .Error)] })
+        t.app.side_on = false
+        t.app.show_places("References", [vena.Place { path: path.clone(), row: 1, col: 2 }, vena.Place { path: "/work/src/app.ts", row: 1, col: 3 }])
+        t.paint()
+        assert t.app.side is .Problems && t.app.side_on && t.app.row_count() == 2
+        assert t.text_is(side_id().child("head").child("name"), "References")
+        let list = rows_id().child("list")
+        assert t.text_is(list.index(0).child("in").child("where"), "plan.txt:2")
+        assert t.text_is(list.index(0).child("in").child("line"), "blue")
+        assert t.text_is(list.index(1).child("in").child("where"), "src/app.ts")
+        t.click_problem(0)
+        assert t.doc().path == path && t.doc().code.caret == 6
+        t.click_problem(1)
+        assert t.doc().path == "/work/src/app.ts" && t.doc().code.caret == 15
+        let back = side_id().child("head").child("back").child("action")
+        let .Some(box) = t.scene.rect_of(back) else {
+            assert false
+            return
+        }
+        t.click(box.x + box.w / 2.0, box.y + box.h / 2.0)
+        assert t.app.side is .Problems && t.app.places is .None && t.app.row_count() == 1
+        t.click_problem(0)
+        assert t.doc().path == path && t.doc().code.caret == 0
+    }
+}
