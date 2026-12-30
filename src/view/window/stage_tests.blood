@@ -1,0 +1,94 @@
+/// A window without a screen, for the tests of everything that is seen and pressed.
+namespace vena.app
+
+struct Stage { app: App, scene: ui.Scene<Msg>, shell: ui.FakeShell }
+
+/// Drawing can't touch files, so what an event says waits here until it can be handled.
+priv struct Turn { app: App, said: Vec<Msg> }
+
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
+
+/// A window with a small project open:
+///   docs/guide.md, src/lib/deep.ts, src/app.ts, plan.txt, zed.txt
+fn Stage.open() -> Stage needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in ["/work/docs", "/work/src/lib"] { std.sys.Fs.make_dir_all(dir)? }
+    for (path, text) in [
+        ("/work/docs/guide.md", "# Guide\n"), ("/work/src/lib/deep.ts", "export const deep = 1\n"), ("/work/src/app.ts", "const a = 1\nconst b = a\n")
+        ("/work/plan.txt", "red\nblue\nred\n"), ("/work/zed.txt", "last\n")
+    ] { std.sys.write_text(path, text)? }
+    let app = App {}
+    app.open_folder("/work")
+    while !app.index.done { app.index.step(16) }
+    let stage = Stage { scene: ui.Scene.open<Msg>(4096, app.win.w, app.win.h), app: move app, shell: ui.FakeShell {} }
+    stage.scene.prefer(.Instant)
+    stage.paint()
+    stage
+}
+
+fn Stage.paint(mut t: Stage) {
+    t.app.settle()
+    t.scene.invalidate()
+    let _ = t.scene.step_with(t.app, mut t.shell, ui.OutlineText {}, draw)
+}
+
+fn Stage.tell(mut t: Stage, move m: Msg) needs { std.sys.Fs } {
+    let cmds = ui.Cmds.new<Msg>()
+    t.app.update(move m, mut cmds)
+    t.paint()
+    while cmds.pop() is .Some(e) { if e is .Focus { key } { t.event(.Focus { id: key }) } }
+}
+
+fn Stage.event(mut t: Stage, e: ui.Input) needs { std.sys.Fs } {
+    let turn = Turn { app: std.mem.replace(mut t.app, App {}), said: [] }
+    t.scene.input_with(mut turn, e, { now, mut v => draw(now.app, mut v) }, { mut now, move m, move cmds => { now.said.push(move m); move cmds } })
+    t.app = move turn.app
+    for m in move turn.said { t.tell(move m) }
+    t.paint()
+}
+
+fn Stage.press(mut t: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs } { t.event(.Key { key, mods }) }
+
+fn Stage.letter(mut t: Stage, ch: u32, mods: ui.Mods = CMD) needs { std.sys.Fs } { t.press(.Char { ch }, mods) }
+
+fn Stage.write(mut t: Stage, text: str) needs { std.sys.Fs } { t.event(.Commit { text: text.clone() }) }
+
+/// The middle of the row that shows a path.
+fn Stage.spot(t: Stage, path: str) -> (f32, f32) {
+    for i in 0..t.app.row_count() {
+        if t.app.row_path(i) == .Some(path.clone()) { return (120.0, BAR_H + HEAD_H + (i.to_f32() + 0.5) * ROW_H - t.app.slide) }
+    }
+    assert false
+    (0.0, 0.0)
+}
+
+fn Stage.click(mut t: Stage, x: f32, y: f32) needs { std.sys.Fs } {
+    t.event(.Move { x, y })
+    t.event(.Down { x, y })
+    t.event(.Up { x, y })
+}
+
+fn Stage.click_row(mut t: Stage, path: str) needs { std.sys.Fs } {
+    let (x, y) = t.spot(path)
+    t.click(x, y)
+}
+
+fn Stage.drag(mut t: Stage, path: str, onto: str) needs { std.sys.Fs } {
+    let (x, y) = t.spot(path)
+    t.event(.Move { x, y })
+    t.event(.Down { x, y })
+    let (x2, y2) = t.spot(onto)
+    t.event(.Move { x: x2, y: y2 })
+    t.event(.Up { x: x2, y: y2 })
+}
+
+/// Opens a file for good, with the caret in it.
+fn Stage.edit(mut t: Stage, path: str) needs { std.sys.Fs } {
+    assert t.app.open_path(path)
+    t.paint()
+    t.event(.Focus { id: code_id() })
+}
+
+fn Stage.doc(t: Stage) -> Doc { t.app.docs[t.app.at].clone() }
+
+fn on_disk(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)? }

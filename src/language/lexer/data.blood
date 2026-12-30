@@ -1,0 +1,154 @@
+namespace vena
+
+priv fn lex_data(mut l: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    let bytes: [u8] = line
+    let indent = lex_spaces(bytes, 0)
+    let at = 0u64
+    let yaml = l.active is .Yaml
+    if l.open is .YamlBlock { indent: base, detect } {
+        if indent == bytes.len() || indent >= base {
+            if detect && indent < bytes.len() { l.open = .YamlBlock { indent: indent, detect: false } }
+            lex_emit(mut out, 0, bytes.len(), .StringLit)
+            return
+        }
+        l.open = .None
+    }
+    if !yaml && l.open is .None && lex_byte(bytes, indent) == '[' {
+        let close = lex_toml_header(line, indent)
+        if close > indent {
+            lex_emit(mut out, 0, indent, .Space)
+            lex_emit(mut out, indent, close, .Type)
+            at = close
+        }
+    }
+    while at < bytes.len() {
+        let start = at
+        let b = bytes[at]
+        let next = lex_byte(bytes, at + 1)
+        let tone: syntax.Tone = .Plain
+        if l.open is .Quote { byte, width, escapes, multiline, doubled } {
+            at = lex_quote(mut l.open, bytes, at, byte, width, if escapes { '\\' } else { 0u8 }, multiline, doubled)
+            tone = .StringLit
+        } else if std.text.is_ascii_space(b) {
+            at = lex_spaces(bytes, at)
+            tone = .Space
+        } else if b == '#' {
+            at = bytes.len()
+            tone = .Comment
+        } else if lex_is_quote(b) {
+            let width = if !yaml && next == b && lex_byte(bytes, at + 2) == b { 3u8 } else { 1u8 }
+            let multiline = yaml || width == 3
+            l.open = .Quote { byte: b, width: width, escapes: b == '"', multiline: multiline, doubled: yaml && b == '\'' }
+            at = lex_quote(mut l.open, bytes, at + width.to_u64(), b, width, if b == '"' { '\\' } else { 0u8 }, multiline, yaml && b == '\'')
+            tone = if !(l.open is .Quote { .. }) && lex_byte(bytes, lex_spaces(bytes, at)) == (if yaml { ':' } else { '=' }) { .Property }
+                else { .StringLit }
+        } else if yaml && (b == '|' || b == '>') && lex_yaml_block(mut l.open, bytes, mut at, indent) {
+            tone = .StringLit
+        } else if yaml && (b == '&' || b == '*' || b == '!') && lex_word_start(next) {
+            at = lex_css_name(bytes, at + 1)
+            tone = if b == '!' { .Type } else { .Variable }
+        } else if yaml && at == indent && (std.text.matches_at(line, at, "---") || std.text.matches_at(line, at, "..."))
+            && (at + 3 == bytes.len() || std.text.is_ascii_space(lex_byte(bytes, at + 3))) {
+            at += 3
+            tone = .Keyword
+        } else if yaml && !lex_data_punctuation(b, next) {
+            at = lex_yaml_scalar(bytes, at)
+            let after = lex_spaces(bytes, at)
+            tone = if lex_byte(bytes, after) == ':' { .Property } else { lex_data_value(line, start, at, true) }
+        } else if !yaml && (lex_word_byte(b) || b == '-' || b == '+') {
+            at = lex_toml_value(bytes, at)
+            let after = lex_byte(bytes, lex_spaces(bytes, at))
+            tone = if after == '=' || (after == '.' && !std.text.is_ascii_digit(b)) { .Property } else { lex_data_value(line, start, at, false) }
+        } else {
+            at = lex_char_end(bytes, at)
+            tone = if yaml && b == '-' { .Punctuation } else { lex_symbol(b) }
+        }
+        lex_emit(mut out, start, at, tone)
+    }
+}
+
+priv fn lex_yaml_block(mut open: LexOpen, bytes: [u8], mut at: u64, indent: u64) -> bool {
+    let end = at + 1
+    let base = indent + 1
+    let detect = true
+    for _ in 0..2u64 {
+        let b = lex_byte(bytes, end)
+        if b == '-' || b == '+' { end += 1 }
+        else if b >= '1' && b <= '9' {
+            base = indent + (b - '0').to_u64()
+            detect = false
+            end += 1
+        } else { break }
+    }
+    let after = lex_spaces(bytes, end)
+    if after != bytes.len() && bytes[after] != '#' { return false }
+    open = .YamlBlock { indent: base, detect: detect }
+    at = end
+    true
+}
+
+priv fn lex_data_punctuation(b: u8, next: u8) -> bool {
+    b == '[' || b == ']' || b == '{' || b == '}' || b == ',' || b == ':'
+        || ((b == '-' || b == '?') && (next == 0 || std.text.is_ascii_space(next)))
+}
+
+priv fn lex_yaml_scalar(bytes: [u8], start: u64) -> u64 {
+    let at = start
+    let end = start
+    while at < bytes.len() {
+        let b = bytes[at]
+        let next = lex_byte(bytes, at + 1)
+        if at > start && ((b == '#' && std.text.is_ascii_space(bytes[at - 1])) || b == ',' || b == '[' || b == ']' || b == '{' || b == '}'
+            || (b == ':' && (next == 0 || std.text.is_ascii_space(next) || next == '[' || next == '{'))) { break }
+        at += 1
+        if !std.text.is_ascii_space(b) { end = at }
+    }
+    end
+}
+
+priv fn lex_toml_header(line: str, start: u64) -> u64 {
+    let bytes: [u8] = line
+    let at = start + 1
+    while at < bytes.len() {
+        let b = bytes[at]
+        if b == ']' {
+            if lex_byte(bytes, at + 1) == ']' { return at + 2 }
+            return at + 1
+        }
+        if b == '#' { return start }
+        if lex_is_quote(b) {
+            let open: LexOpen = .None
+            at = lex_quote(mut open, bytes, at + 1, b, 1, if b == '"' { '\\' } else { 0u8 }, false, false)
+        } else { at += 1 }
+    }
+    start
+}
+
+priv fn lex_toml_value(bytes: [u8], start: u64) -> u64 {
+    let at = start
+    let numeric = std.text.is_ascii_digit(bytes[start]) || bytes[start] == '+' || bytes[start] == '-'
+    while at < bytes.len() {
+        let b = bytes[at]
+        if !lex_word_byte(b) && b != '-' && !(numeric && (b == '.' || b == ':' || b == '+')) { break }
+        at += 1
+    }
+    at
+}
+
+priv fn lex_data_value(line: str, start: u64, end: u64, yaml: bool) -> syntax.Tone {
+    let value: view str = line[start..end]
+    match value {
+        "true" | "false" => return .Constant,
+        "null" | "Null" | "NULL" | "True" | "TRUE" | "False" | "FALSE" | "~" if yaml => return .Constant,
+        "inf" | "nan" | "+inf" | "-inf" | "+nan" | "-nan" if !yaml => return .Number,
+        ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN" | "-.inf" | "+.inf" if yaml => return .Number,
+        _ => (),
+    }
+    let bytes: [u8] = line
+    let num = if bytes[start] == '-' || bytes[start] == '+' { start + 1 } else { start }
+    if num < end && lex_number_start(bytes, num) {
+        let stop = lex_number(bytes, num, false)
+        if stop == end || (!yaml && stop < end && (bytes[stop] == '-' || bytes[stop] == ':')) { return .Number }
+    }
+    if yaml { .StringLit } else { .Plain }
+}

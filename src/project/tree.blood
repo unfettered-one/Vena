@@ -51,6 +51,16 @@ pub fn Tree.refresh(mut t: Tree) -> bool needs { std.sys.Fs } {
     true
 }
 
+pub fn Tree.find(t: Tree, path: str) -> Option<u64> {
+    for i in 0..t.nodes.len() { if t.nodes[i].path == path { return .Some(i) } }
+    .None
+}
+
+pub fn Tree.collapse(mut t: Tree) {
+    t.nodes.retain({ n => n.depth == 0 })
+    for n in mut t.nodes { n.open = false }
+}
+
 pub fn Tree.reveal(mut t: Tree, path: str) -> Option<u64> needs { std.sys.Fs } {
     let flavor = std.path.host_flavor()
     let target = std.path.trim_dir_in(flavor, path)

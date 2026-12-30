@@ -3,20 +3,32 @@ namespace vena.app
 
 @derive(Copy, Eq)
 pub enum Command {
-    OpenFolder, OpenFile, NewFile, NewFolder, Save, SaveAs, SaveAll, CloseTab, Undo, Redo, Find, Search, GoFile, GoLine
-    Comment, NextTab, LastTab, Define, Describe, NextProblem, ToggleSide, ToggleTerm, NewTerm, Quit
+    OpenFolder, OpenFile, NewFile, MakeFile, NewFolder, Save, SaveAs, SaveAll, CloseTab, CloseFolder, Undo, Redo, Find, Search, GoFile, GoLine, Palette
+    Comment, NextTab, LastTab, Define, Describe, NextProblem, ToggleSide, ShowFiles, ToggleTerm, NewTerm, Quit
+    Open, Rename, Duplicate, CopyFile, CutFile, PasteFile, CopyPath, CopyShort, TermHere, Reveal, Trash, UndoFile, CollapseAll
 }
 
-pub const COMMANDS: [(Command, str, str); 24] = [
-    (.GoFile, "Go to file", "P"), (.OpenFolder, "Open folder...", "⇧O"), (.OpenFile, "Open file...", "O")
-    (.NewFile, "New file", "N"), (.NewFolder, "New folder", ""), (.Save, "Save", "S"), (.SaveAs, "Save as...", "⇧S")
-    (.SaveAll, "Save all", ""), (.CloseTab, "Close tab", "W"), (.Undo, "Undo", "Z"), (.Redo, "Redo", "⇧Z")
-    (.Find, "Find and replace in file", "F"), (.Search, "Search in folder", "⇧F"), (.GoLine, "Go to line...", "L")
-    (.Comment, "Toggle line comment", "/"), (.NextTab, "Next tab", "⇧]"), (.LastTab, "Previous tab", "⇧[")
-    (.Define, "Go to definition", "F12"), (.Describe, "Describe symbol", "I"), (.NextProblem, "Next problem", "F8")
-    (.ToggleSide, "Show or hide the sidebar", "B"), (.ToggleTerm, "Show or hide the terminal", "J")
-    (.NewTerm, "New terminal", "⇧J"), (.Quit, "Quit Vena", "Q")
+priv const FINDER: str = if vena.MAC { "Reveal in Finder" } else { "Show in Folder" }
+
+pub const COMMANDS: [(Command, str, str); 41] = [
+    (.GoFile, "Go to File…", "P"), (.OpenFolder, "Open Folder…", "⇧O"), (.OpenFile, "Open File…", "O")
+    (.NewFile, "New Tab", "N"), (.MakeFile, "New File…", ""), (.NewFolder, "New Folder…", ""), (.Save, "Save", "S"), (.SaveAs, "Save As…", "⇧S")
+    (.SaveAll, "Save All", ""), (.CloseTab, "Close Tab", "W"), (.CloseFolder, "Close Folder", ""), (.Undo, "Undo", "Z"), (.Redo, "Redo", "⇧Z")
+    (.Find, "Find and Replace…", "F"), (.Search, "Search in Folder…", "⇧F"), (.GoLine, "Go to Line…", "L"), (.Palette, "All Commands…", "⇧P")
+    (.Comment, "Toggle Comment", "/"), (.NextTab, "Next Tab", "⇧]"), (.LastTab, "Previous Tab", "⇧[")
+    (.Define, "Go to Definition", "F12"), (.Describe, "Describe Symbol", "I"), (.NextProblem, "Next Problem", "F8")
+    (.ToggleSide, "Show or Hide Sidebar", "B"), (.ShowFiles, "Show in Sidebar", "⇧E"), (.ToggleTerm, "Show or Hide Terminal", "J")
+    (.NewTerm, "New Terminal", "⇧J"), (.Quit, "Quit Vena", "Q")
+    (.Open, "Open", ""), (.Rename, "Rename…", ""), (.Duplicate, "Duplicate", ""), (.CopyFile, "Copy", ""), (.CutFile, "Cut", ""), (.PasteFile, "Paste", "")
+    (.CopyPath, "Copy Path", ""), (.CopyShort, "Copy Relative Path", ""), (.TermHere, "Open in Terminal", ""), (.Reveal, FINDER, "")
+    (.Trash, "Move to Trash", ""), (.UndoFile, "Undo File Change", ""), (.CollapseAll, "Close All Folders", "")
 ]
+
+/// The name and the keys of a command.
+fn named(c: Command) -> (str, str) {
+    for (each, name, keys) in COMMANDS { if each == c { return (name.clone(), keys.clone()) } }
+    ("", "")
+}
 
 /// The commands whose names hold what is typed.
 pub fn App.commands(s: App) -> Vec<u64> {
@@ -28,12 +40,12 @@ pub fn App.commands(s: App) -> Vec<u64> {
     out
 }
 
-fn App.new_term(mut s: App, mut cmds: ui.Cmds<Msg>) {
+fn App.new_term(mut s: App, dir: str, mut cmds: ui.Cmds<Msg>) {
     let lay = s.lay(s.win)
     let id = s.next_term
     s.next_term += 1
-    s.terms.push(vena.Term.of(id, lay.main_w, s.term_h - BAR_H, s.metrics, FONT))
-    s.fresh.push(id)
+    s.terms.push(vena.Term.of(id, lay.main_w, s.term_h - DOCK_BAR_H, s.metrics, FONT))
+    s.fresh.push((id, dir.clone()))
     s.term_at = s.terms.len() - 1
     s.term_on = true
     s.keep = true
@@ -53,17 +65,15 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } 
         .OpenFolder => s.ask = .Some(.Folder)
         .OpenFile => s.ask = .Some(.File)
         .NewFile => { s.blank(); cmds.focus(code_id()) }
-        .NewFolder => {
+        .MakeFile | .NewFolder => {
             if s.folder.is_empty() { s.ask = .Some(.Folder); return }
-            s.side = .Files
-            s.side_on = true
-            s.making = .Some(("", true))
-            cmds.focus(make_id())
+            s.ask_name(c is .NewFolder, mut cmds)
         }
         .Save => { let _ = s.save(s.at) }
         .SaveAs => if s.at < s.docs.len() { s.ask = .Some(.SaveAs) }
         .SaveAll => for i in 0..s.docs.len() { if s.docs[i].dirty() && !s.save(i) { return } }
         .CloseTab => if s.at < s.docs.len() { s.part(.Tab(s.at), mut cmds) }
+        .CloseFolder => s.part(.Folder(""), mut cmds)
         .Undo => s.act(.Undo)
         .Redo => s.act(.Redo)
         .Comment => s.act(.Comment)
@@ -87,25 +97,32 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } 
         .Define => if s.at < s.docs.len() { s.want = .Some(.Define) }
         .Describe => if s.at < s.docs.len() { s.want = .Some(.Describe) }
         .NextProblem => s.next_problem()
-        .ToggleSide => s.side_on = !s.side_on
+        .Palette => s.raise(.Commands, mut cmds)
+        .ToggleSide => { s.side_on = !s.side_on; s.keep = true }
+        .ShowFiles => {
+            s.show_files()
+            if s.at < s.docs.len() && s.tree.reveal(s.docs[s.at].path) is .Some(_) { let path = s.docs[s.at].path.clone(); s.pick_only(path); s.bring(path) }
+            cmds.focus(rows_id())
+        }
         .ToggleTerm => {
             if s.term_on { s.term_on = false; cmds.focus(code_id()) }
-            else if s.terms.is_empty() { s.new_term(mut cmds) }
+            else if s.terms.is_empty() { s.new_term(s.folder.clone(), mut cmds) }
             else { s.term_on = true; cmds.focus(term_id()) }
             s.keep = true
         }
-        .NewTerm => s.new_term(mut cmds)
+        .NewTerm => s.new_term(s.folder.clone(), mut cmds)
         .Quit => s.part(.App, mut cmds)
+        .Open => for p in s.files.picked.clone() { if !s.is_dir(p) { s.peek(p, false) } }
+        .Rename => s.ask_new_name(mut cmds)
+        .Duplicate => s.duplicate()
+        .CopyFile | .CutFile => { s.files.clip = s.files.picked.clone(); s.files.cut = c is .CutFile }
+        .PasteFile => s.paste_files()
+        .CopyPath => s.copied = .Some(std.text.join(s.files.picked, "\n"))
+        .CopyShort => s.copied = .Some(std.text.join([vena.inside(s.folder, p) for p in s.files.picked], "\n"))
+        .TermHere => { let dir = s.near_dir(s.files.cursor); s.new_term(dir, mut cmds) }
+        .Reveal => s.reveal = .Some(if s.files.cursor.is_empty() { s.folder.clone() } else { s.files.cursor.clone() })
+        .Trash => if !s.files.picked.is_empty() { s.bin() }
+        .UndoFile => s.undo_files()
+        .CollapseAll => { s.tree.collapse(); s.slide = 0.0 }
     }
-}
-
-fn App.make(mut s: App) needs { std.sys.Fs } {
-    let .Some((name, folder)) = std.mem.replace(mut s.making, .None) else { return }
-    let name = name.trim().clone()
-    if name.is_empty() { return }
-    let path = vena.join(s.folder, name)
-    if !(if folder { vena.make_folder(path) } else { vena.make_file(path) }) { s.say("$name couldn't be made. It may already be there."); return }
-    let _ = s.tree.refresh()
-    let _ = s.tree.reveal(path)
-    if !folder { let _ = s.open_path(path) }
 }

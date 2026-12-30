@@ -1,0 +1,171 @@
+namespace vena
+
+priv fn lexer_expect(lang: str, line: str, token: str, tone: syntax.Tone) needs { std.r#test.Asserts } {
+    let l = Lexer.start(lang)
+    let out: Vec<syntax.Span> = []
+    l.line(line, mut out)
+    lexer_has(line, out, token, tone)
+}
+
+priv fn lexer_has(line: str, out: Vec<syntax.Span>, token: str, tone: syntax.Tone) needs { std.r#test.Asserts } {
+    for span in out {
+        if span.tone == tone && line[span.start..span.end] == token { return }
+    }
+    std.r#test.fail_msg("missing ${std.text.show(tone)} token '$token' in '$line'")
+}
+
+test "lexer colours real snippets in every custom language" {
+    lexer_expect("go", "func main() { fmt.Println(42) }", "func", .Keyword)
+    lexer_expect("go", "func main() { fmt.Println(42) }", "Println", .Function)
+    lexer_expect("go", "var data []byte = nil", "byte", .Type)
+    lexer_expect("go", "var data []byte = nil", "nil", .Constant)
+    lexer_expect("java", "public record Point(int x, int y) {}", "record", .Keyword)
+    lexer_expect("csharp", "string s = @\"C:\\work\";", "@\"C:\\work\"", .StringLit)
+    lexer_expect("cpp", "template <class T> auto f(T value) { return value; }", "template", .Keyword)
+    lexer_expect("php", "<?php echo $$name; # greet", "$$name", .Variable)
+    lexer_expect("ruby", "puts :ok if ready?", ":ok", .Constant)
+    lexer_expect("lua", "local t = { true, nil } -- defaults", "-- defaults", .Comment)
+    lexer_expect("dart", "final path = r'C:\\dir';", "r'C:\\dir'", .StringLit)
+    lexer_expect("elixir", "defmodule Greeter do", "Greeter", .Type)
+    lexer_expect("haskell", "map' f (x:xs) = f x : map' f xs", "map'", .Plain)
+    lexer_expect("scala", "given Ordering[Int] = Ordering.Int", "given", .Keyword)
+    lexer_expect("zig", "const data: u24 = @intCast(42);", "u24", .Type)
+    lexer_expect("zig", "const data: u24 = @intCast(42);", "@intCast", .Function)
+    lexer_expect("r", "result <- data.frame(x = NA_real_)", "data.frame", .Function)
+    lexer_expect("perl", "my $$count = 0xff;", "0xff", .Number)
+    lexer_expect("powershell", "FUNCTION Test-Ready { return $$TRUE }", "FUNCTION", .Keyword)
+    lexer_expect("powershell", "FUNCTION Test-Ready { return $$TRUE }", "$$TRUE", .Constant)
+    lexer_expect("html", "<a href=\"/about\">About</a>", "href", .Property)
+    lexer_expect("xml", "<doc:item xml:lang='en'/>", "doc:item", .Type)
+    lexer_expect("vue", "<template><p v-if=\"ready\">Hi</p></template>", "v-if", .Property)
+    lexer_expect("svelte", "<button on:click={run}>Run</button>", "on:click", .Property)
+    lexer_expect("css", ".card:hover { color: #fed; }", "color", .Property)
+    lexer_expect("scss", ".card { width: $$size; // inline", "$$size", .Variable)
+    lexer_expect("less", ".card { color: @accent; }", "@accent", .Variable)
+    lexer_expect("yaml", "enabled: true # primary", "enabled", .Property)
+    lexer_expect("yaml", "enabled: true # primary", "true", .Constant)
+    lexer_expect("toml", "[[products]]", "[[products]]", .Type)
+    lexer_expect("toml", "name = \"Hammer\"", "name", .Property)
+    lexer_expect("markdown", "## A heading", "##", .Keyword)
+    lexer_expect("markdown", "Use **bold**, `code`, and [docs](/help).", "**bold**", .Keyword)
+    lexer_expect("markdown", "Use **bold**, `code`, and [docs](/help).", "`code`", .StringLit)
+    lexer_expect("markdown", "Use **bold**, `code`, and [docs](/help).", "[docs](/help)", .Function)
+    lexer_expect("dockerfile", "From alpine AS build", "From", .Keyword)
+    lexer_expect("makefile", "build: main.go", "build", .Function)
+    lexer_expect("terraform", "resource \"test\" \"example\" { count = 2 }", "count", .Property)
+    lexer_expect("graphql", "query GetUser($$id: ID!) { user(id: $$id) { name } }", "ID", .Type)
+}
+
+test "lexer delegates native languages and LSP aliases" {
+    lexer_expect("blood", "pub fn main() {}", "pub", .Keyword)
+    lexer_expect("rust", "pub fn main() {}", "fn", .Keyword)
+    lexer_expect("swift", "let name = \"Swift\"", "let", .Keyword)
+    lexer_expect("kotlin", "val name = \"Kotlin\"", "val", .Keyword)
+    lexer_expect("javascript", "const name = 'JS';", "const", .Keyword)
+    lexer_expect("typescript", "interface Point { x: number }", "interface", .Keyword)
+    lexer_expect("typescriptreact", "const row = <div />;", "const", .Keyword)
+    lexer_expect("javascriptreact", "const row = <div />;", "const", .Keyword)
+    lexer_expect("python", "def greet(): pass", "def", .Keyword)
+    lexer_expect("shellscript", "# comment", "# comment", .Comment)
+    lexer_expect("json", "{\"a\": 42}", "42", .Number)
+    lexer_expect("c", "/* note */ int n;", "/* note */", .Comment)
+    lexer_expect("sql", "SELECT 1", "SELECT", .Keyword)
+    lexer_expect("diff", "+added", "+added", .Addition)
+}
+
+priv fn lexer_resume(lang: str, begin: str, middle: str, last: str, prefix: str, tone: syntax.Tone) needs { std.r#test.Asserts } {
+    let l = Lexer.start(lang)
+    let out: Vec<syntax.Span> = []
+    l.line(begin, mut out)
+    let copy: Lexer = l
+    l.line(middle, mut out)
+    lexer_has(middle, out, middle, tone)
+    let replay: Vec<syntax.Span> = []
+    copy.line(middle, mut replay)
+    assert copy == l
+    assert replay == out
+    l.line(last, mut out)
+    lexer_has(last, out, prefix, tone)
+    assert l.open is .None
+}
+
+test "lexer resumes multiline comments and strings from copied checkpoints" {
+    lexer_resume("typescriptreact", "const x = /* first", "still a comment", "end */ 42;", "end */", .Comment)
+    lexer_resume("go", "var text = `first", "  élève // text", "last` + 42", "last`", .StringLit)
+    lexer_resume("java", "String text = \"\"\"", "hello", "world\"\"\";", "world\"\"\"", .StringLit)
+    lexer_resume("csharp", "var path = @\"first", "\"\"quoted\"\"", "end\";", "end\"", .StringLit)
+    lexer_resume("cpp", "auto text = u8R\"tag(first", "not )other\"", "last)tag\";", "last)tag\"", .StringLit)
+    lexer_resume("php", "$$a = <<<'DOC'", "body", "DOC;", "DOC", .StringLit)
+    lexer_resume("ruby", "=begin", "notes", "=end", "=end", .Comment)
+    lexer_resume("lua", "--[==[", "]=] not closed", "]==] local n = 1", "]==]", .Comment)
+    lexer_resume("dart", "final s = r'''start", "a\\b", "end''';", "end'''", .StringLit)
+    lexer_resume("elixir", "text = \"\"\"", "body", "end\"\"\"", "end\"\"\"", .StringLit)
+    lexer_resume("haskell", "{- outer", "{- inner -}", "outer -} main = undefined", "outer -}", .Comment)
+    lexer_resume("scala", "/* outer", "/* inner */", "outer */ val n = 1", "outer */", .Comment)
+    lexer_resume("powershell", "$$s = @'", "body", "'@", "'@", .StringLit)
+    lexer_resume("html", "<div title=\"", "line with >", "end\">", "end\"", .StringLit)
+    lexer_resume("xml", "<![CDATA[", "<not-a-tag>", "]]><item/>", "]]>", .StringLit)
+    lexer_resume("css", "/* start", "color: red;", "end */ .x {}", "end */", .Comment)
+    lexer_resume("toml", "text = '''start", "[literal \\ slash]", "end'''", "end'''", .StringLit)
+    lexer_resume("graphql", "\"\"\"Schema description", "with an example", "end\"\"\" type User { id: ID! }", "end\"\"\"", .StringLit)
+    lexer_resume("terraform", "text = <<-DOC", "    body", "  DOC", "  DOC", .StringLit)
+}
+
+test "lexer switches embedded script style and fenced languages" {
+    let out: Vec<syntax.Span> = []
+    let html = Lexer.start("vue")
+    let inline_script = "<SCRIPT>const x = /* start"
+    html.line(inline_script, mut out)
+    lexer_has(inline_script, out, "const", .Keyword)
+    let inline_style = "end */ 42;</SCRIPT><style>.x {"
+    html.line(inline_style, mut out)
+    lexer_has(inline_style, out, "end */", .Comment)
+    lexer_has(inline_style, out, ".x", .Type)
+    let tail = "color: #f0f; }</style><p>Voilà</p>"
+    html.line(tail, mut out)
+    lexer_has(tail, out, "color", .Property)
+    lexer_has(tail, out, "#f0f", .Constant)
+    lexer_has(tail, out, "Voilà", .Plain)
+    let md = Lexer.start("markdown")
+    md.line("~~~~go title", mut out)
+    md.line("func greet() {", mut out)
+    lexer_has("func greet() {", out, "func", .Keyword)
+    md.line("~~~~", mut out)
+    md.line("```python", mut out)
+    md.line("def greet(): pass", mut out)
+    lexer_has("def greet(): pass", out, "def", .Keyword)
+    md.line("```", mut out)
+    assert md == Lexer.start("markdown")
+    let yaml = Lexer.start("yaml")
+    yaml.line("  description: >-", mut out)
+    yaml.line("    Café # block text", mut out)
+    lexer_has("    Café # block text", out, "    Café # block text", .StringLit)
+    yaml.line("   active: false", mut out)
+    lexer_has("   active: false", out, "false", .Constant)
+}
+
+test "lexer spans partition arbitrary UTF-8 lines in every language" {
+    let languages: Vec<str> = ["go", "java", "csharp", "cpp", "php", "ruby", "lua", "dart", "elixir", "haskell", "scala", "zig", "r", "perl", "powershell", "html", "xml", "vue", "svelte", "css", "scss", "less", "yaml", "toml", "markdown", "dockerfile", "makefile", "terraform", "graphql", "typescriptreact", "javascriptreact", "blood", "rust", "swift", "kotlin", "javascript", "typescript", "python", "shellscript", "json", "c", "sql", "config", "diff", "generic", "unknown"]
+    let pieces: Vec<str> = ["", "\t", "  ", "\u{0}", "α", "🙂", "é", "日本語", "\"", "'", "\\", "//", "/*", "*/", "<#", "#>", "{-", "-}", "--[=[", "]=]", "<!--", "-->", "<script>", "</script>", "<style>", "</style>", "```go", "```", "[", "](", ")", "*", "-", ":", "{", "}", "0xff", "1e-4", "#", "@", "=", "text"]
+    let out = Vec.with_capacity<syntax.Span>(512)
+    for lang in languages {
+        let rng = std.rand.seeded(71921)
+        let l = Lexer.start(lang)
+        for i in 0..384u64 {
+            if i % 8 == 0 { l = Lexer.start(lang) }
+            let line = ""
+            for _ in 0..rng.below(65) {
+                if rng.below(4) == 0 { std.text.push_scalar(mut line, rng.below(0x110000).to_u32()) }
+                else { line.push(pieces[rng.below(pieces.len())]) }
+            }
+            l.line(line, mut out)
+            let at = 0u64
+            for span in out {
+                assert span.start == at && span.end > span.start && span.end <= line.len()
+                assert line.is_char_boundary(span.start) && line.is_char_boundary(span.end)
+                at = span.end
+            }
+            assert at == line.len()
+        }
+    }
+}

@@ -1,0 +1,110 @@
+/// The rows of the folder tree.
+namespace vena.app
+
+priv const STEP_W: f32 = 15.0
+
+/// A row with rounded ends, which shows whether it is picked or under the pointer.
+priv fn pill(s: App, mut v: ui.View<Msg>, i: u64, depth: u64, picked: bool, body: |mut ui.View<Msg>| -> ()) {
+    let l = s.look
+    let bg = if picked { if s.files.focused { l.picked } else { l.edge } } else if s.files.over == .Some(i) && s.files.carry is .None { l.lit } else { ui.Color.clear() }
+    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 1.0) }) }) { mut v =>
+        v.row("in", ui.Box { h: .Fill, gap: 6.0, align: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: 6.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+            guides(mut v, l, depth)
+            body(mut v)
+        }
+    }
+}
+
+/// Faint lines that show how deep a row is.
+priv fn guides(mut v: ui.View<Msg>, l: Look, depth: u64) {
+    if depth == 0 { return }
+    v.row("guides", ui.Box { w: .Fixed(depth.to_f32() * STEP_W - 6.0), h: .Fill }) { mut v =>
+        for k in 0..depth {
+            v.row_ix(k, ui.Box { w: .Fixed(STEP_W), h: .Fill }) { mut v =>
+                v.spacer("s", .Fixed(5.0), .Fill)
+                v.rect("r", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.edge) }) })
+            }
+        }
+    }
+}
+
+priv fn chevron(mut v: ui.View<Msg>, l: Look, dir: bool, open: bool) {
+    if dir { v.system_symbol("chev", if open { "chevron.down" } else { "chevron.right" }, 11.0, 8.5, 2u8, .Color { color: l.quiet }) }
+    else { v.spacer("chev", .Fixed(11.0), .Fixed(1.0)) }
+}
+
+priv fn node(s: App, mut v: ui.View<Msg>, i: u64, k: u64) {
+    let l = s.look
+    let n = s.tree.nodes[k]
+    if s.files.making is .Some(m) && m.old == n.path { name_field(s, mut v, n.depth, n.dir, m); return }
+    let aimed = s.files.carry is .Some(c) && c.moved && n.dir && c.into == n.path
+    pill(s, mut v, i, n.depth, s.files.picked.contains(n.path) || aimed) { mut v =>
+        chevron(mut v, l, n.dir, n.open)
+        if n.dir { v.system_symbol("icon", if n.open { "folder" } else { "folder.fill" }, 17.0, 12.5, 1u8, .Color { color: l.accent }) } else { icon(mut v, l, n.name) }
+        let mark_ = s.marks.lookup(n.path)
+        let fade = s.files.cut && s.files.clip.contains(n.path)
+        v.text_box("name", n.name, .Fill, .Fixed(17.0), words(mut v, if fade { l.faint } else if mark_ is .Some(m) { mark_ink(l, m) } else { l.ink }, 13.0, ui.FACE_REGULAR))
+        badges(s, mut v, n, mark_)
+    }
+}
+
+/// How many errors a file has, and what git says about it.
+priv fn badges(s: App, mut v: ui.View<Msg>, n: vena.Node, git: Option<vena.Mark>) {
+    let l = s.look
+    let bad: u64 = 0
+    if s.problems.get_view(n.path) is .Some(list) { for q in list { if q.level is .Error { bad += 1 } } }
+    if bad > 0 { v.text("bad", "$bad", words(mut v, l.bad, 11.0, ui.FACE_SEMIBOLD)) }
+    let .Some(m) = git else { return }
+    if n.dir { v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(mark_ink(l, m)), radius: 2.5 }) }); return }
+    let letter = match m { .Changed => "M", .Added => "A", .Untracked => "U", .Deleted => "D", .Conflict => "!" }
+    v.text("git", letter, words(mut v, mark_ink(l, m), 11.0, ui.FACE_SEMIBOLD))
+}
+
+priv fn mark_ink(l: Look, m: vena.Mark) -> ui.Color {
+    match m { .Changed => l.warn, .Added | .Untracked => l.good, .Conflict | .Deleted => l.bad }
+}
+
+/// The row where the name of something new is typed.
+priv fn maker(s: App, mut v: ui.View<Msg>) {
+    let .Some(m) = s.files.making else { return }
+    let depth = if s.tree.find(m.dir) is .Some(i) { s.tree.nodes[i].depth + 1 } else { 0 }
+    name_field(s, mut v, depth, m.folder, m)
+}
+
+priv fn name_field(s: App, mut v: ui.View<Msg>, depth: u64, folder: bool, m: Making) {
+    let l = s.look
+    v.row("make", ui.Box { h: .Fixed(ROW_H), gap: 6.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }) }) { mut v =>
+        guides(mut v, l, depth)
+        chevron(mut v, l, folder, false)
+        if folder { v.system_symbol("icon", "folder.fill", 17.0, 12.5, 1u8, .Color { color: l.accent }) } else { icon(mut v, l, m.text) }
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(l.back), color: .Some(if m.text.is_empty() { l.quiet } else { l.ink })
+            caret_ink: .Some(l.accent), border: .Some(l.accent), border_w: 1.5, radius: 5.0, pad: ui.Insets.xy(5.0, 0.0)
+        })
+        v.field("name", if folder { "Folder name" } else { "File name" }, m.text, ui.FieldSpec { h: .Fixed(22.0), style: st }, { move t => Msg.Make(move t) })
+        v.on_key(.Enter, ui.Mods {}, .Made)
+        v.on_key(.Escape, ui.Mods {}, .Escape)
+    }
+}
+
+/// A file that the filter found.
+priv fn sifted(s: App, mut v: ui.View<Msg>, i: u64) {
+    let l = s.look
+    let short = s.files.sifted[i]
+    pill(s, mut v, i, 0, s.files.picked.contains(vena.join(s.folder, short))) { mut v =>
+        icon(mut v, l, vena.base(short))
+        v.text("name", vena.base(short), words(mut v, l.ink, 13.0, ui.FACE_REGULAR))
+        v.text_box("dir", vena.dir(short), .Fill, .Fixed(15.0), words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
+    }
+}
+
+/// What is being dragged, next to the pointer.
+priv fn ghost(mut v: ui.View<Msg>, l: Look, c: Carry) {
+    v.stack("ghost", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        placed(mut v, "at", c.x + 12.0, c.y + 6.0) { mut v =>
+            v.row("card", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: v.style(ui.Style { bg: .Some(l.accent), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3 }) }) { mut v =>
+                v.text("name", if c.paths.len() == 1 { vena.base(c.paths[0]) } else { "${c.paths.len()} items" }, words(mut v, rgb(0xffffff), 12.0, ui.FACE_MEDIUM))
+            }
+        }
+    }
+}

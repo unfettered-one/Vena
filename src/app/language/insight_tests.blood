@@ -1,0 +1,30 @@
+/// Tests for what a language server offers while typing.
+namespace vena.app
+
+priv fn offer(label: str) -> vena.Item { vena.Item { label: label.clone(), detail: "", insert: label.clone() } }
+
+test "typing narrows what is offered, and Return takes it" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/src/app.ts")
+        t.write("s")
+        assert t.app.want == .Some(.Items)
+        t.app.wait_items = 3
+        t.app.hear(.Items { id: 3, list: [offer("sort"), offer("slice"), offer("map")] })
+        t.write("l")
+        assert t.app.hints is .Some(h) && h.shown == [1]
+        t.press(.Enter)
+        assert t.app.hints is .None && t.doc().code.text.starts_with("sliceconst a")
+    }
+}
+
+test "an answer to an old question is left out" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/src/app.ts")
+        t.write("s")
+        t.app.wait_items = 9
+        t.app.hear(.Items { id: 8, list: [offer("sort")] })
+        assert t.app.hints is .None
+    }
+}

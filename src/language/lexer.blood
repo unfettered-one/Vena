@@ -1,0 +1,148 @@
+namespace vena
+
+@derive(Copy, Eq)
+priv enum LexMode {
+    Native, Go, Java, CSharp, Cpp, Php, Ruby, Lua, Dart, Elixir, Haskell, Scala, Zig,
+    R, Perl, PowerShell, Html, Xml, Css, Scss, Less, Yaml, Toml, Markdown,
+    Dockerfile, Makefile, Terraform, Graphql,
+}
+
+@derive(Copy, Eq)
+priv enum LexTag { Text, Name, Closing, Attributes, ScriptTag, StyleTag, Script, Style }
+
+@derive(Copy, Eq)
+priv enum LexOpen {
+    None,
+    Block(u32),
+    Quote { byte: u8, width: u8, escapes: bool, multiline: bool, doubled: bool },
+    Lua { equals: u64, comment: bool },
+    CppRaw { key: u64, len: u8 },
+    Heredoc { key: u64, len: u64 },
+    PowerHere(u8),
+    RubyBlock,
+    MarkupComment,
+    MarkdownComment,
+    Cdata,
+    YamlBlock { indent: u64, detect: bool },
+}
+
+/// A checkpoint at a line boundary. Copy it to resume highlighting from that line.
+@derive(Copy, Eq)
+pub struct Lexer {
+    priv mode: LexMode,
+    priv active: LexMode,
+    priv native: syntax.Lexer,
+    priv open: LexOpen = .None,
+    priv tag: LexTag = .Text,
+    priv fence_width: u64 = 0,
+    priv fence_byte: u8 = 0,
+    priv css_value: bool = false,
+    priv css_depth: u32 = 0,
+}
+
+priv fn lex_mode(lang: str) -> LexMode {
+    match lang {
+        "go" | "golang" => .Go,
+        "java" => .Java,
+        "csharp" | "cs" | "c#" => .CSharp,
+        "cpp" | "cxx" | "c++" | "cc" | "hpp" | "hxx" => .Cpp,
+        "php" => .Php,
+        "ruby" | "rb" => .Ruby,
+        "lua" => .Lua,
+        "dart" => .Dart,
+        "elixir" | "ex" | "exs" => .Elixir,
+        "haskell" | "hs" => .Haskell,
+        "scala" => .Scala,
+        "zig" => .Zig,
+        "r" => .R,
+        "perl" | "pl" => .Perl,
+        "powershell" | "ps1" | "pwsh" => .PowerShell,
+        "html" | "htm" | "vue" | "svelte" => .Html,
+        "xml" | "svg" => .Xml,
+        "css" => .Css,
+        "scss" => .Scss,
+        "less" => .Less,
+        "yaml" | "yml" => .Yaml,
+        "toml" => .Toml,
+        "markdown" | "md" | "mdown" => .Markdown,
+        "dockerfile" | "docker" => .Dockerfile,
+        "makefile" | "make" => .Makefile,
+        "terraform" | "tf" | "hcl" => .Terraform,
+        "graphql" | "gql" => .Graphql,
+        _ => .Native,
+    }
+}
+
+pub fn Lexer.start(lang: str) -> Lexer {
+    let name = std.text.ascii_lower_str(lang.trim())
+    let mode = lex_mode(name)
+    let native = match name {
+        "typescriptreact" => syntax.start("tsx"),
+        "javascriptreact" => syntax.start("jsx"),
+        "shellscript" => syntax.start("sh"),
+        "bat" | "plaintext" => syntax.start(""),
+        _ => syntax.start(name),
+    }
+    Lexer { mode: mode, active: mode, native: native }
+}
+
+/// Replace `out` with byte spans covering `line` and advance the checkpoint.
+pub fn Lexer.line(mut l: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    out.clear()
+    if l.mode is .Markdown {
+        if lex_markdown(mut l, line, mut out) { return }
+    }
+    match l.active {
+        .Native => syntax.lex_line(mut l.native, line, mut out),
+        .Html | .Xml => lex_markup(mut l, line, mut out),
+        .Css | .Scss | .Less => lex_css(mut l, line, 0, line.len(), mut out),
+        .Yaml | .Toml => lex_data(mut l, line, mut out),
+        _ => lex_code(mut l, line, mut out),
+    }
+}
+
+@inline
+priv fn lex_emit(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) {
+    if end > start { out.push(syntax.Span { start: start, end: end, tone: tone }) }
+}
+
+@inline
+priv fn lex_byte(line: [u8], at: u64) -> u8 {
+    if at < line.len() { line[at] } else { 0u8 }
+}
+
+@inline
+priv fn lex_word_start(b: u8) -> bool {
+    std.text.is_ascii_alpha(b) || b == '_' || b >= 128
+}
+
+@inline
+priv fn lex_word_byte(b: u8) -> bool { lex_word_start(b) || std.text.is_ascii_digit(b) }
+
+priv fn lex_word_end(line: [u8], start: u64) -> u64 {
+    let at = start
+    while lex_word_byte(lex_byte(line, at)) { at += 1 }
+    at
+}
+
+priv fn lex_spaces(line: [u8], start: u64) -> u64 {
+    let at = start
+    while std.text.is_ascii_space(lex_byte(line, at)) { at += 1 }
+    at
+}
+
+priv fn lex_char_end(line: [u8], at: u64) -> u64 { at + std.text.scalar_len(line[at]) }
+
+priv fn lex_run(line: [u8], start: u64, byte: u8) -> u64 {
+    let at = start
+    while at < line.len() && line[at] == byte { at += 1 }
+    at
+}
+
+priv fn lex_symbol(b: u8) -> syntax.Tone {
+    match b {
+        '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ';' | ':' => .Punctuation,
+        '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '&' | '|' | '^' | '~' | '?' | '\\' => .Operator,
+        _ => .Plain,
+    }
+}

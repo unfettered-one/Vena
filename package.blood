@@ -12,6 +12,7 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "vt", source: .Blood }
     ]
     // The terminal package can also reach remote terminals, so it asks for these. Vena only opens local ones.
@@ -22,6 +23,9 @@ Package {
         Grant { via: ["ui.terminal", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
-        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        symbols: ["vena_mac_*"]
+        macos: Link { c_sources: ["src/system/mac/host.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["src/system/other/host.c"] }
+        windows: Link { c_sources: ["src/system/other/host.c"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
 }

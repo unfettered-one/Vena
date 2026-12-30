@@ -1,0 +1,55 @@
+/// The menu that a right-click opens.
+namespace vena.app
+
+/// A menu at a place in the window. A row without a command is a divider.
+pub struct Popup { x: f32, y: f32, rows: Vec<Option<Command>>, mark: Option<u64> = .None }
+
+priv const ITEM_H: f32 = 24.0
+priv const GAP_H: f32 = 11.0
+priv const WHITE: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+priv const MENU_W: f32 = 236.0
+
+priv fn popup(s: App, mut v: ui.View<Msg>, m: Popup, size: ui.Size) {
+    let l = s.look
+    let tall: f32 = 12.0
+    for r in m.rows { tall += if r is .Some(_) { ITEM_H } else { GAP_H } }
+    let x = std.num.clamp(m.x, 8.0, std.num.max(size.w - MENU_W - 8.0, 8.0))
+    let y = std.num.clamp(m.y, 8.0, std.num.max(size.h - tall - 8.0, 8.0))
+    v.stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.on_click(.Escape)
+        v.on_right_click(.Escape)
+        shortcuts(s, mut v)
+        placed(mut v, "at", x, y) { mut v =>
+            let look = v.style(ui.Style {
+                overlay: true, blocks_input: false, frost: 1.0, bg: .Some(ui.Color.with_alpha(l.raised, if vena.MAC { 0.8 } else { 1.0 })), border: .Some(l.edge), border_w: 1.0
+                radius: 11.0, pad: ui.Insets.xy(6.0, 6.0), shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.35
+            })
+            v.col("card", ui.Box { w: .Fixed(MENU_W), h: .Fixed(tall), style: look }) { mut v =>
+                for i in 0..m.rows.len() {
+                    let .Some(c) = m.rows[i] else {
+                        v.row_ix(i, ui.Box { h: .Fixed(GAP_H), align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+                            v.rect("r", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+                        }
+                        continue
+                    }
+                    menu_row(mut v, l, i, c, m.mark == .Some(i))
+                }
+            }
+        }
+    }
+}
+
+priv fn menu_row(mut v: ui.View<Msg>, l: Look, i: u64, c: Command, on: bool) {
+    let (name, keys) = named(c)
+    let look = v.style(ui.Style { bg: .Some(if on { l.accent } else { ui.Color.clear() }), hover_bg: .Some(l.accent), radius: 6.0, pad: ui.Insets.xy(9.0, 0.0) })
+    v.row_ix(i, ui.Box { h: .Fixed(ITEM_H), align: .Center, style: look }) { mut v =>
+        v.on_click(.MenuPick(c))
+        v.text("name", name, menu_words(mut v, if on { WHITE } else { l.ink }, 13.0))
+        v.space()
+        v.text("keys", keys_text(keys), menu_words(mut v, if on { WHITE } else { l.quiet }, 12.0))
+    }
+}
+
+priv fn menu_words(mut v: ui.View<Msg>, ink: ui.Color, size: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ink), hover_color: .Some(WHITE), inherit_hover: true, font: ui.Font.sized(size, ui.FACE_REGULAR) })
+}

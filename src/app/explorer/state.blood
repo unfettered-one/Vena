@@ -1,0 +1,106 @@
+/// The folder tree as it is worked with: what is picked, typed, dragged and undone.
+namespace vena.app
+
+/// A name that is being typed in the tree.
+pub struct Making {
+    dir: str
+    /// The path that gets a new name, or nothing when something new is made.
+    old: str = ""
+    folder: bool = false
+    text: str = ""
+}
+
+/// What the pointer holds since it went down.
+pub struct Carry { paths: Vec<str>, row: u64, clicks: u32, x: f32, y: f32, moved: bool = false, into: str = "" }
+
+/// Something that was done to files, and how to take it back.
+pub enum Step { Made(Vec<str>), Moved(Vec<(str, str)>), Binned(Vec<(str, str)>) }
+
+pub struct Explorer {
+    picked: Vec<str> = []
+    cursor: str = ""
+    /// Where a selection with Shift starts.
+    anchor: str = ""
+    focused: bool = false
+    over: Option<u64> = .None
+    making: Option<Making> = .None
+    carry: Option<Carry> = .None
+    clip: Vec<str> = []
+    cut: bool = false
+    steps: Vec<Step> = []
+    sift: str = ""
+    sifted: Vec<str> = []
+}
+
+/// What a row of the sidebar's list shows.
+@derive(Copy, Eq)
+enum Row { Node(u64), Make }
+
+/// The row where a new name is typed.
+fn App.make_row(s: App) -> Option<u64> {
+    let .Some(m) = s.files.making else { return .None }
+    if !m.old.is_empty() { return .None }
+    if m.dir == s.folder { return .Some(0) }
+    if s.tree.find(m.dir) is .Some(i) { .Some(i + 1) } else { .None }
+}
+
+fn App.row(s: App, i: u64) -> Row {
+    match s.make_row() {
+        .Some(k) => if i == k { .Make } else if i > k { .Node(i - 1) } else { .Node(i) }
+        .None => .Node(i)
+    }
+}
+
+fn App.sifting(s: App) -> bool { !s.files.sift.is_empty() }
+
+fn App.row_count(s: App) -> u64 {
+    if s.side is .Search { return s.search.hits.len() }
+    if s.sifting() { return s.files.sifted.len() }
+    s.tree.nodes.len() + (if s.make_row() is .Some(_) { 1 } else { 0 })
+}
+
+/// The path that a row shows.
+fn App.row_path(s: App, i: u64) -> Option<str> {
+    if i >= s.row_count() { return .None }
+    if s.sifting() { return .Some(vena.join(s.folder, s.files.sifted[i])) }
+    if s.row(i) is .Node(k) { .Some(s.tree.nodes[k].path.clone()) } else { .None }
+}
+
+fn App.is_dir(s: App, path: str) -> bool {
+    path == s.folder || (s.tree.find(path) is .Some(i) && s.tree.nodes[i].dir)
+}
+
+/// The folder that something new goes in.
+fn App.near_dir(s: App, path: str) -> str {
+    if path.is_empty() { s.folder.clone() } else if s.is_dir(path) { path.clone() } else { vena.dir(path) }
+}
+
+fn App.pick_only(mut s: App, path: str) {
+    s.files.picked = if path.is_empty() { [] } else { [path.clone()] }
+    s.files.cursor = path.clone()
+    s.files.anchor = path.clone()
+}
+
+/// Scrolls until a path can be seen.
+fn App.bring(mut s: App, path: str) {
+    let .Some(i) = s.tree.find(path) else { return }
+    let tall = s.lay(s.win).rows_h
+    let y = i.to_f32() * ROW_H
+    if y < s.slide { s.slide = y } else if y + ROW_H > s.slide + tall { s.slide = y + ROW_H - tall }
+}
+
+/// Scrolls the list by some points, as far as it goes.
+fn App.scroll_side(mut s: App, dy: f32) {
+    let most = std.num.max(s.row_count().to_f32() * ROW_H + SIDE_END - s.lay(s.win).rows_h, 0.0)
+    if s.side is .Files { s.slide = std.num.clamp(s.slide + dy, 0.0, most) } else { s.slid = std.num.clamp(s.slid + dy, 0.0, most) }
+}
+
+fn App.filter(mut s: App, text: str) {
+    s.files.sift = text.clone()
+    s.files.sifted = if text.is_empty() { [] } else { s.index.rank(text, [], SIFT_MAX) }
+    s.slide = 0.0
+}
+
+priv const SIFT_MAX: u64 = 300
+/// Room under the last row, so that there is always a place to click that is no file.
+const SIDE_END: f32 = 40.0

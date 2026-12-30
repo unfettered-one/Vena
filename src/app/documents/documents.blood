@@ -1,6 +1,8 @@
 /// Opens, saves and closes files, and asks about unsaved ones.
 namespace vena.app
 
+priv const PROJECTS_MAX: u64 = 12
+
 pub fn App.say(mut s: App, text: str) {
     s.note = text.clone()
     s.note_left = 6
@@ -14,6 +16,12 @@ pub fn App.unsaved(s: App) -> u64 {
 
 pub fn App.open_folder(mut s: App, folder: str) needs { std.sys.Fs } {
     s.folder = folder.clone()
+    s.files = Explorer {}
+    if !folder.is_empty() {
+        let rest: Vec<str> = [folder.clone()]
+        for p in s.projects { if p != folder && rest.len() < PROJECTS_MAX { rest.push(p.clone()) } }
+        s.projects = move rest
+    }
     s.tree = vena.Tree.of(folder)
     s.index = vena.Index.of(folder)
     s.search = vena.Search {}
@@ -136,16 +144,20 @@ pub fn App.save_as(mut s: App, path: str) needs { std.sys.Fs } {
     s.keep = true
 }
 
+fn App.drop_doc(mut s: App, i: u64) {
+    let _ = s.docs.remove(i) catch { NotFound { .. } => return }
+    if s.at > i || s.at >= s.docs.len() { s.at = if s.at == 0 { 0 } else { s.at - 1 } }
+    s.find.of = .None
+    s.keep = true
+}
+
 /// Goes on with what waited for the unsaved files.
 fn App.go_on(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     let .Some(leave) = std.mem.replace(mut s.leave, .None) else { return }
     match move leave {
         .Tab(i) => {
             if i >= s.docs.len() { return }
-            let _ = s.docs.remove(i) catch { NotFound { .. } => return }
-            if s.at > i || s.at >= s.docs.len() { s.at = if s.at == 0 { 0 } else { s.at - 1 } }
-            s.find.of = .None
-            s.keep = true
+            s.drop_doc(i)
         }
         .Folder(path) => {
             s.docs.clear()

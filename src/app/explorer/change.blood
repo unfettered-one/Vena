@@ -1,0 +1,176 @@
+/// Changes files from the tree. Each change can be taken back.
+namespace vena.app
+
+priv const STEPS_MAX: u64 = 100
+
+priv fn App.did(mut s: App, move step: Step) {
+    s.files.steps.push(move step)
+    if s.files.steps.len() > STEPS_MAX { let _ = s.files.steps.remove(0) catch { NotFound { .. } => return } }
+}
+
+/// Looks at the folder again after a change, and picks what changed.
+priv fn App.fresh_tree(mut s: App, paths: [str]) needs { std.sys.Fs } {
+    let _ = s.tree.refresh()
+    s.git_old = true
+    if s.index.done { s.index = vena.Index.of(s.folder) }
+    let there: Vec<str> = []
+    for p in paths { if s.tree.reveal(p) is .Some(_) { there.push(p.clone()) } }
+    if there.is_empty() { return }
+    s.pick_only(there[0])
+    s.bring(there[0])
+    s.files.picked = move there
+}
+
+/// Asks for the name of something new, in the folder that is picked.
+fn App.ask_name(mut s: App, folder: bool, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    s.show_files()
+    let dir = s.near_dir(s.files.cursor)
+    if s.tree.find(dir) is .Some(i) && !s.tree.nodes[i].open { s.tree.toggle(i) }
+    s.files.making = .Some(Making { dir: dir.clone(), folder })
+    s.bring(dir)
+    cmds.focus(make_id())
+}
+
+fn App.ask_new_name(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.show_files()
+    let old = s.files.cursor.clone()
+    if s.tree.find(old) is .None { return }
+    s.files.making = .Some(Making { dir: vena.dir(old), folder: s.is_dir(old), text: vena.base(old), old })
+    cmds.focus(make_id())
+}
+
+fn App.show_files(mut s: App) {
+    s.side = .Files
+    s.side_on = true
+    s.files.sift = ""
+}
+
+/// Does what the typed name asks for.
+fn App.make(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(m) = std.mem.replace(mut s.files.making, .None) else { return }
+    cmds.focus(if s.name_file(m) { code_id() } else { rows_id() })
+}
+
+/// Makes or renames what was asked for, and says whether a new file is open now.
+priv fn App.name_file(mut s: App, m: Making) -> bool needs { std.sys.Fs } {
+    let name = m.text.trim().clone()
+    if name.is_empty() || name == "." || name == ".." { return false }
+    let path = vena.join(m.dir, name)
+    if name.split("/").contains("..") || !vena.under(path, s.folder) { s.say("$name is outside this folder"); return false }
+    if !m.old.is_empty() {
+        if path == m.old { return false }
+        if !vena.move_path(m.old, path) { s.say("${vena.base(m.old)} couldn't be renamed. $name may already be there."); return false }
+        s.follow(m.old, path)
+        s.did(.Moved([(m.old.clone(), path.clone())]))
+        s.fresh_tree([path])
+        return false
+    }
+    let folder = m.folder || name.ends_with("/")
+    let first = vena.first_new(path)
+    if vena.there(path) || !(if folder { vena.make_folder(path) } else { vena.make_file(path) }) {
+        s.say("$name couldn't be made. It may already be there.")
+        return false
+    }
+    s.did(.Made([first]))
+    s.fresh_tree([path.clone()])
+    !folder && s.open_path(path)
+}
+
+/// Moves or copies files into a folder.
+fn App.put(mut s: App, paths: [str], into: str, copy: bool) needs { std.sys.Fs } {
+    let moved: Vec<(str, str)> = []
+    let made: Vec<str> = []
+    for from_ in tops(paths) {
+        let name = vena.base(from_)
+        if copy {
+            let to = vena.free_name(into, name)
+            if vena.copy_path(from_, to) { made.push(to) } else { s.say("$name couldn't be copied") }
+            continue
+        }
+        if vena.dir(from_) == into || vena.under(into, from_) { continue }
+        let to = vena.join(into, name)
+        if !vena.move_path(from_, to) { s.say("$name is already in ${vena.base(into)}"); continue }
+        s.follow(from_, to)
+        moved.push((from_.clone(), to))
+    }
+    let now = made.clone()
+    for (_, to) in moved { now.push(to.clone()) }
+    if now.is_empty() { return }
+    s.did(if copy { .Made(move made) } else { .Moved(move moved) })
+    s.fresh_tree(now)
+}
+
+/// Leaves out what is inside a folder that is there as well.
+priv fn tops(paths: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in paths {
+        let inner = false
+        for q in paths { if p != q && vena.under(p, q) { inner = true } }
+        if !inner { out.push(p.clone()) }
+    }
+    out
+}
+
+fn App.duplicate(mut s: App) needs { std.sys.Fs } {
+    let made: Vec<str> = []
+    for from_ in tops(s.files.picked) {
+        let to = vena.free_name(vena.dir(from_), vena.base(from_))
+        if vena.copy_path(from_, to) { made.push(to) }
+    }
+    if made.is_empty() { return }
+    s.did(.Made(made.clone()))
+    s.fresh_tree(made)
+}
+
+fn App.paste_files(mut s: App) needs { std.sys.Fs } {
+    let into = s.near_dir(s.files.cursor)
+    let paths = s.files.clip.clone()
+    s.put(paths, into, !s.files.cut)
+    if s.files.cut { s.files.clip = [] }
+    s.files.cut = false
+}
+
+fn App.bin(mut s: App) { s.trash = .Some((tops(s.files.picked), true)) }
+
+/// The files are in the Trash now. `keep` says whether that can be taken back.
+pub fn App.binned(mut s: App, gone: Vec<(str, str)>, asked: u64, keep: bool) needs { std.sys.Fs } {
+    if gone.len() < asked { s.say("Not everything could be moved to the Trash") }
+    if gone.is_empty() { return }
+    for (path, _) in gone {
+        let i: u64 = 0
+        while i < s.docs.len() {
+            if s.docs[i].dirty() || !vena.under(s.docs[i].path, path) { i += 1; continue }
+            s.drop_doc(i)
+        }
+    }
+    if keep { s.did(.Binned(gone.clone())) }
+    s.pick_only("")
+    s.fresh_tree([])
+}
+
+fn App.undo_files(mut s: App) needs { std.sys.Fs } {
+    let .Some(step) = s.files.steps.try_pop() else { s.say("Nothing to undo in the files"); return }
+    match step {
+        .Made(paths) => s.trash = .Some((paths.clone(), false))
+        .Moved(pairs) | .Binned(pairs) => {
+            let back: Vec<str> = []
+            for (old, now) in pairs {
+                if !vena.move_path(now, old) { s.say("${vena.base(old)} couldn't be moved back"); continue }
+                s.follow(now, old)
+                back.push(old.clone())
+            }
+            s.fresh_tree(back)
+        }
+    }
+}
+
+/// Keeps the open files with their paths when those change.
+priv fn App.follow(mut s: App, from_: str, to: str) {
+    for d in mut s.docs {
+        if d.path.is_empty() || !vena.under(d.path, from_) { continue }
+        d.path = "$to${d.path[from_.len()..d.path.len()]}"
+        d.name = vena.base(d.path)
+        d.code.lang = vena.lang_of(d.path)
+    }
+    s.keep = true
+}

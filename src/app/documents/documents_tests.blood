@@ -1,0 +1,120 @@
+/// Tests for open files: tabs, saving, closing, finding, and what comes back after a restart.
+namespace vena.app
+
+test "typing changes a file, and only saving writes it" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.write("dark ")
+        assert t.doc().dirty() && on_disk("/work/plan.txt")? == "red\nblue\nred\n"
+        t.letter('s')
+        assert !t.doc().dirty() && on_disk("/work/plan.txt")? == "dark red\nblue\nred\n"
+        t.letter('z')
+        assert t.doc().dirty() && t.doc().code.text == "red\nblue\nred\n"
+    }
+}
+
+test "closing unsaved text asks, and can stay, drop or save" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/zed.txt")
+        t.write("not ")
+        t.letter('w')
+        assert t.app.leave == .Some(.Tab(0))
+        t.press(.Escape)
+        assert t.app.leave is .None && t.doc().dirty()
+        t.letter('w')
+        t.tell(.Answer(.Drop))
+        assert t.app.docs.is_empty() && on_disk("/work/zed.txt")? == "last\n"
+        t.edit("/work/zed.txt")
+        t.write("not ")
+        t.letter('w')
+        t.press(.Enter)
+        assert t.app.docs.is_empty() && on_disk("/work/zed.txt")? == "not last\n"
+    }
+}
+
+test "the first save warns when another program changed the file" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/zed.txt")
+        t.write("ours ")
+        std.sys.write_text("/work/zed.txt", "theirs, and longer\n")?
+        t.letter('s')
+        assert on_disk("/work/zed.txt")? == "theirs, and longer\n" && !t.app.note.is_empty()
+        t.letter('s')
+        assert on_disk("/work/zed.txt")? == "ours last\n"
+    }
+}
+
+test "find goes round the matches, and replacing all is one step to undo" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('f')
+        assert t.scene.focused() == find_id()
+        t.write("red")
+        let spots: [(u64, u64); 3] = [(0, 3), (9, 12), (0, 3)]
+        for (a, b) in spots {
+            assert t.doc().code.selection() == (a, b)
+            t.press(.Enter)
+        }
+        t.tell(.With("green"))
+        t.tell(.Swap(true))
+        assert t.doc().code.text == "green\nblue\ngreen\n"
+        t.press(.Escape)
+        t.letter('z')
+        assert t.doc().code.text == "red\nblue\nred\n"
+    }
+}
+
+test "a file opens by part of its name" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.letter('p')
+        assert t.scene.focused() == query_id()
+        t.write("deep")
+        t.press(.Enter)
+        assert t.app.list is .None && t.doc().path == "/work/src/lib/deep.ts" && t.scene.focused() == code_id()
+    }
+}
+
+test "a search of the folder opens the line it found" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.letter('f', CMD_SHIFT)
+        assert t.scene.focused() == seek_id()
+        t.write("const b")
+        while !t.app.search.done { t.app.search.step(t.app.index.files, 512) }
+        t.tell(.Hit(0))
+        assert t.app.search.hits.len() == 1 && t.doc().name == "app.ts" && t.doc().code.selected() == "const b"
+    }
+}
+
+test "the keyboard goes to the terminal and back" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('j')
+        assert t.app.term_on && t.app.terms.len() == 1 && t.scene.focused() == term_id()
+        t.write("ls")
+        assert !t.doc().dirty()
+        t.letter('j')
+        assert !t.app.term_on && t.app.terms.len() == 1 && t.scene.focused() == code_id()
+    }
+}
+
+test "a restart brings back the folder, the tabs, the caret and the sidebar" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.edit("/work/src/app.ts")
+        t.press(.Down)
+        t.tell(.Width(310.0))
+        t.app.session().store("/home/vena.json")
+        let next = App {}
+        next.restore(vena.Session.load("/home/vena.json"))
+        assert next.folder == "/work" && next.docs.len() == 2 && next.side_w == 310.0 && next.projects == ["/work"]
+        assert next.docs[next.at].name == "app.ts" && next.docs[next.at].code.caret == t.doc().code.caret && t.doc().code.caret > 0
+    }
+}

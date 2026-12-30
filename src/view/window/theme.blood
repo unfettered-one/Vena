@@ -1,0 +1,130 @@
+/// Colours, sizes and small parts that the others share.
+namespace vena.app
+
+/// The colours of the window, for a light or a dark system.
+@derive(Copy, Eq)
+pub struct Look {
+    dark: bool
+    accent: ui.Color
+    ink: ui.Color
+    soft: ui.Color
+    quiet: ui.Color
+    faint: ui.Color
+    /// Behind the text of a file.
+    back: ui.Color
+    /// Over the blurred desktop, where there is one.
+    side: ui.Color
+    raised: ui.Color
+    edge: ui.Color
+    lit: ui.Color
+    here: ui.Color
+    picked: ui.Color
+    warn: ui.Color
+    bad: ui.Color
+    good: ui.Color
+}
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// White or black over the background, as strong as it looks. The window mixes colours by their light, which makes white too strong.
+priv fn wash(dark: bool, a: f32) -> ui.Color {
+    let light: fn(f32) -> f32 = { x => std.f32.pow(x, 2.2) }
+    let base = light(0.12)
+    if dark { ui.Color.from_rgb(0xffffff, (light(0.12 + 0.88 * a) - base) / (1.0 - base)) } else { ui.Color.from_rgb(0x000000, 1.0 - light(1.0 - a)) }
+}
+
+pub fn Look.of(dark: bool, accent: u32) -> Look {
+    let tint = rgb(accent)
+    Look {
+        dark, accent: tint
+        ink: wash(dark, if dark { 0.88 } else { 0.86 }), soft: wash(dark, 0.7), quiet: wash(dark, 0.5), faint: wash(dark, 0.28)
+        back: rgb(if dark { 0x1f1f21 } else { 0xffffff })
+        side: if vena.MAC { ui.Color.from_rgb(if dark { 0x1c1c1e } else { 0xf4f4f6 }, if dark { 0.8 } else { 0.6 }) } else { rgb(if dark { 0x28282a } else { 0xf0f0f2 }) }
+        raised: rgb(if dark { 0x2c2c2e } else { 0xfafafa })
+        edge: wash(dark, if dark { 0.1 } else { 0.09 }), lit: wash(dark, if dark { 0.08 } else { 0.06 }), here: wash(dark, if dark { 0.04 } else { 0.035 })
+        picked: ui.Color.with_alpha(tint, if dark { 0.38 } else { 0.24 })
+        warn: rgb(if dark { 0xffb340 } else { 0xb25a00 }), bad: rgb(if dark { 0xff6961 } else { 0xd70015 }), good: rgb(if dark { 0x4fd67a } else { 0x1f8a3b })
+    }
+}
+
+fn Look.kit(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
+
+pub fn Look.terminal(l: Look) -> ui.terminal.Theme {
+    if l.dark { ui.terminal.Theme { bg: vt.Rgb { r: 0x1f, g: 0x1f, b: 0x21 }, ..ui.terminal.Theme.dark() } }
+    else { ui.terminal.Theme { bg: vt.Rgb { r: 0xff, g: 0xff, b: 0xff }, ..ui.terminal.Theme.light() } }
+}
+
+fn code_font() -> ui.Font { ui.Font.sized(FONT, ui.FACE_MONO) }
+
+fn words(mut v: ui.View<Msg>, ink: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(size, face) })
+}
+
+fn tone_ink(l: Look, t: syntax.Tone) -> ui.Color {
+    let (dark, light): (u32, u32) = match t {
+        .Property | .Parameter => (0x8fc7e8, 0x2b5f80)
+        .StringLit | .Addition => (0xff8c78, 0xc02a1b)
+        .Number | .Constant => (0xd8ca7e, 0x2a22c9)
+        .Keyword => (0xff7ab2, 0x9d2494)
+        .Type => (0x7fdcff, 0x13657d)
+        .Function => (0x84c9b9, 0x2c6b71)
+        .Deletion => (0xff6961, 0xd70015)
+        .Comment => (0x808b97, 0x66727e)
+        .Punctuation | .Operator => return l.soft
+        _ => return l.ink
+    }
+    rgb(if l.dark { dark } else { light })
+}
+
+/// Shows the keys the way the system does.
+fn keys_text(keys: str) -> str {
+    if keys.is_empty() || (keys.len() > 1 && keys.starts_with("F")) { return keys.clone() }
+    if vena.MAC { return if keys.starts_with("⇧") { "⇧⌘${keys[3..keys.len()]}" } else { "⌘$keys" } }
+    if keys.starts_with("⇧") { "Ctrl+Shift+${keys[3..keys.len()]}" } else { "Ctrl+$keys" }
+}
+
+/// A small button with a symbol on it.
+fn mark(mut v: ui.View<Msg>, l: Look, key: str, label: str, symbol: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed(28.0), h: .Fixed(26.0) }) { mut v =>
+        let look = v.style(ui.Style { bg: .Some(if on { l.edge } else { ui.Color.clear() }), hover_bg: .Some(l.lit), pressed_bg: .Some(l.edge), radius: 6.0 })
+        v.button_box("action", "", .Fill, .Fill, look, move msg)
+        v.describe(0u8, label)
+        v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.system_symbol("s", symbol, 28.0, 13.5, 1u8, .Color { color: if on { l.ink } else { l.quiet } })
+        }
+    }
+}
+
+/// A small cross that shuts a tab.
+fn cross(mut v: ui.View<Msg>, l: Look, move msg: Msg) {
+    v.stack("close", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0) }) { mut v =>
+        v.button_box("action", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.edge), radius: 5.0 }), move msg)
+        v.describe(0u8, "Close")
+        v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.system_symbol("s", "xmark", 18.0, 8.5, 2u8, .Color { color: l.quiet })
+        }
+    }
+}
+
+fn field_look(mut v: ui.View<Msg>, l: Look, empty: bool) -> ui.FieldSpec {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR), bg: .Some(l.lit), color: .Some(if empty { l.quiet } else { l.ink })
+        caret_ink: .Some(l.accent), border: .Some(l.edge), border_w: 1.0, radius: 7.0
+    })
+    ui.FieldSpec { h: .Fixed(28.0), style: st }
+}
+
+fn level_ink(l: Look, level: vena.Level) -> ui.Color { match level { .Error => l.bad, .Warning => l.warn, _ => l.accent } }
+
+/// A row that keeps its children at a place in the box around it.
+fn placed(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: .Fill }) { mut v =>
+        v.spacer("y", .Fixed(1.0), .Fixed(std.num.max(y, 0.0)))
+        v.row("x", ui.Box { h: .Hug }) { mut v =>
+            v.spacer("s", .Fixed(std.num.max(x, 0.0)), .Fixed(1.0))
+            body(mut v)
+        }
+    }
+}

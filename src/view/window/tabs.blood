@@ -1,0 +1,39 @@
+/// The row of open files, at the top of the window.
+namespace vena.app
+
+priv const TOOLS_W: f32 = 48.0
+
+priv fn tabs(s: App, mut v: ui.View<Msg>, lay: Lay) {
+    let l = s.look
+    let bare = lay.side_w == 0.0
+    let left = if bare { LIGHTS_W } else { 10.0 }
+    let st = v.style(ui.Style { clip_children: true, pad: ui.Insets { left, top: 0.0, right: 10.0, bottom: 0.0 } })
+    v.row("tabs", ui.Box { h: .Fixed(BAR_H), gap: 4.0, align: .Center, style: st }) { mut v =>
+        if bare && !s.folder.is_empty() { mark(mut v, l, "side", "Show the sidebar", "sidebar.left", false, .Do(.ToggleSide)) }
+        let room = lay.main_w - left - TOOLS_W - (if bare { 32.0 } else { 0.0 })
+        let n = s.docs.len()
+        let w = std.num.clamp(room / std.num.max(n, 1).to_f32() - 4.0, 96.0, 200.0)
+        // When not all tabs fit, the ones around the open one show.
+        let fit = std.num.max((room / (w + 4.0)).to_u64(), 1)
+        let first = if n <= fit { 0 } else { std.num.min(std.num.max(s.at, fit / 2) - fit / 2, n - fit) }
+        for i in first..std.num.min(first + fit, n) { tab(s, mut v, i, w) }
+        v.space()
+        if !s.folder.is_empty() || n > 0 { mark(mut v, l, "term", "Show or hide the terminal", "rectangle.bottomthird.inset.filled", s.term_on, .Do(.ToggleTerm)) }
+    }
+}
+
+priv fn tab(s: App, mut v: ui.View<Msg>, i: u64, w: f32) {
+    let l = s.look
+    let d = s.docs[i]
+    let on = i == s.at
+    let look = v.style(ui.Style { bg: .Some(if on { l.edge } else { ui.Color.clear() }), hover_bg: .Some(if on { l.edge } else { l.lit }), radius: 8.0, pad: ui.Insets { left: 9.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+    v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(30.0), gap: 6.0, align: .Center, style: look }) { mut v =>
+        v.on_click(.Tab(i))
+        icon(mut v, l, d.name)
+        // A tab that the next file replaces is fainter.
+        let ink = if d.changed { l.warn } else if d.glance { l.quiet } else if on { l.ink } else { l.soft }
+        v.text_box("name", d.name, .Fill, .Fixed(17.0), words(mut v, ink, 12.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+        if d.dirty() { v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(l.accent), radius: 3.5 }) }) }
+        cross(mut v, l, .Close(i))
+    }
+}

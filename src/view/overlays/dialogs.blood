@@ -2,9 +2,9 @@
 namespace vena.app
 
 /// A box over the window.
-priv fn sheet(mut v: ui.View<Msg>, w: f32) -> ui.Box {
+priv fn sheet(mut v: ui.View<Msg>, l: Look, w: f32) -> ui.Box {
     let st = v.style(ui.Style {
-        bg: .Some(rgb(0x211b1b)), border: .Some(rgb(LIT)), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(8.0)
+        bg: .Some(l.raised), border: .Some(l.edge), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(8.0)
         shadow_blur: 30.0, shadow_dy: 12.0, shadow_alpha: 0.5, clip_children: true
     })
     ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, style: st }
@@ -21,27 +21,27 @@ priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
         shortcuts(s, mut v)
         let hint = match list { .Files => "Go to file. Type > for commands or : for a line.", .Commands => "Run a command", .Line => "Line, or line:column" }
         let wide = std.num.min(w - 40.0, 620.0)
-        let box = sheet(mut v, wide)
-        let spec = field_look(mut v, s.query.is_empty())
+        let box = sheet(mut v, s.look, wide)
+        let spec = field_look(mut v, s.look, s.query.is_empty())
         v.field("query", hint, s.query, ui.FieldSpec { w: .Fixed(wide), h: .Fixed(34.0), ..spec }, { move t => Msg.Query(move t) })
         if list is .Line { return }
         v.col("sheet", box) { mut v =>
             let n = s.choices()
-            if n == 0 { v.text("none", if list is .Files && !s.index.done { "Reading the folder..." } else { "Nothing found" }, words(mut v, QUIET, 12.5, ui.FACE_REGULAR)) }
+            if n == 0 { v.text("none", if list is .Files && !s.index.done { "Reading the folder..." } else { "Nothing found" }, words(mut v, s.look.quiet, 12.5, ui.FACE_REGULAR)) }
             let names = s.commands()
             let first = std.num.min(std.num.max(s.mark, 6) - 6, std.num.max(n, 12) - 12)
             for i in first..std.num.min(first + 12, n) {
                 let on = i == s.mark
-                v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(if on { rgb(PICKED) } else { ui.Color.clear() }), hover_bg: .Some(rgb(LIT)), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
+                v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(if on { s.look.picked } else { ui.Color.clear() }), hover_bg: .Some(s.look.lit), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
                     v.on_click(.Pick(i))
                     if list is .Files {
-                        v.text("name", vena.base(s.found[i]), words(mut v, INK, 13.0, ui.FACE_REGULAR))
-                        v.text_box("dir", vena.dir(s.found[i]), .Fill, .Fixed(16.0), words(mut v, QUIET, 11.5, ui.FACE_REGULAR))
+                        v.text("name", vena.base(s.found[i]), words(mut v, s.look.ink, 13.0, ui.FACE_REGULAR))
+                        v.text_box("dir", vena.dir(s.found[i]), .Fill, .Fixed(16.0), words(mut v, s.look.quiet, 11.5, ui.FACE_REGULAR))
                     } else {
                         let (_, name, keys) = COMMANDS[names[i]]
-                        v.text("name", name, words(mut v, INK, 13.0, ui.FACE_REGULAR))
+                        v.text("name", name, words(mut v, s.look.ink, 13.0, ui.FACE_REGULAR))
                         v.space()
-                        v.text("keys", keys_text(keys), words(mut v, QUIET, 12.0, ui.FACE_REGULAR))
+                        v.text("keys", keys_text(keys), words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR))
                     }
                 }
             }
@@ -53,18 +53,18 @@ priv fn question(s: App, mut v: ui.View<Msg>, leave: Leave, w: f32) {
     let look = over(mut v)
     v.col("ask", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
         shortcuts(s, mut v)
-        let box = sheet(mut v, std.num.min(w - 40.0, 420.0))
+        let box = sheet(mut v, s.look, std.num.min(w - 40.0, 420.0))
         v.col("sheet", ui.Box { gap: 12.0, pad: ui.Insets.all(18.0), ..box }) { mut v =>
             v.describe_dialog()
             let n = s.unsaved()
             let title = if leave is .Tab(i) && i < s.docs.len() { "Save the changes to ${s.docs[i].name}?" } else if n == 1 { "Save the changes to 1 file?" } else { "Save the changes to $n files?" }
-            v.text("title", title, words(mut v, INK, 15.0, ui.FACE_SEMIBOLD))
-            v.text("text", "If you don't save, the changes are lost.", words(mut v, QUIET, 12.5, ui.FACE_REGULAR))
+            v.text("title", title, words(mut v, s.look.ink, 15.0, ui.FACE_SEMIBOLD))
+            v.text("text", "If you don't save, the changes are lost.", words(mut v, s.look.quiet, 12.5, ui.FACE_REGULAR))
             v.row("say", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                ui.kit.button(mut v, "drop", "Don't save", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .Answer(.Drop))
+                ui.kit.button(mut v, "drop", "Don't save", ui.kit.ButtonStyle { kind: .Ghost }, s.look.kit(), .Answer(.Drop))
                 v.space()
-                ui.kit.button(mut v, "stay", "Cancel", ui.kit.ButtonStyle {}, .Dark, .Answer(.Stay))
-                ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Answer(.Save))
+                ui.kit.button(mut v, "stay", "Cancel", ui.kit.ButtonStyle {}, s.look.kit(), .Answer(.Stay))
+                ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, s.look.kit(), .Answer(.Save))
             }
         }
     }

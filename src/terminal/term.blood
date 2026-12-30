@@ -15,7 +15,6 @@ pub struct Term {
 pub fn Term.of(id: u64, w: f32, h: f32, metrics: ui.terminal.CellMetrics, size: f32) -> Term {
     let grid = metrics.grid_for(w, h)
     let pane = ui.terminal.PaneState.new(grid.rows, grid.cols, .Dark)
-    pane.set_custom_theme(ui.terminal.Theme { bg: vt.Rgb { r: 26, g: 22, b: 22 }, ..ui.terminal.Theme.dark() }, .Dark)
     pane.set_metrics(metrics, size)
     pane.set_option_as_alt(.Both)
     let t = Term { id, pane: move pane, title: "Terminal", actions: [], ended: false, w, h, scroll: (0.0, 0.0), pending: [] }

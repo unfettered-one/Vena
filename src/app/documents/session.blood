@@ -9,13 +9,15 @@ pub fn App.session(s: App) -> vena.Session {
         if i == s.at { active = files.len() }
         files.push(vena.OpenFile { path: s.docs[i].path.clone(), caret: s.docs[i].code.caret, top: s.docs[i].code.top.to_f64() })
     }
-    vena.Session { folder: s.folder.clone(), files: move files, active, side: s.side_on, term: s.term_on, recent: s.recent.clone() }
+    vena.Session { folder: s.folder.clone(), files: move files, active, side: s.side_on, term: s.term_on, recent: s.recent.clone(), projects: s.projects.clone(), side_w: s.side_w.to_f64() }
 }
 
 /// Opens what was open the last time.
 pub fn App.restore(mut s: App, was: vena.Session) needs { std.sys.Fs } {
+    s.projects = was.projects.clone()
     if !was.folder.is_empty() && (std.sys.Fs.exists(was.folder) catch { std.sys.IoError { .. } => false }) { s.open_folder(was.folder) }
     s.side_on = was.side
+    s.side_w = std.num.clamp(was.side_w.to_f32(), SIDE_LEAST, SIDE_MOST)
     let want = if was.active < was.files.len() { was.files[was.active].path.clone() } else { "" }
     for f in was.files {
         if !s.open_path(f.path) { continue }

@@ -30,19 +30,29 @@ priv fn serve(mut s: App, host: u64) needs { ui.WindowHost } {
     }
 }
 
-/// Opens a page in the browser. The address is one argument, and only web addresses are allowed.
-priv fn browse(mut s: App, url: str) needs { std.sys.Process } {
-    if !(url.starts_with("https://") || url.starts_with("http://")) { return }
-    let words: Vec<str> = match std.os.target() {
-        .MacOs => ["/usr/bin/open", url.clone()]
-        .Windows => ["C:\\Windows\\System32\\rundll32.exe", "url.dll,FileProtocolHandler", url.clone()]
-        _ => ["xdg-open", url.clone()]
+/// Does what the menu bar was asked, and follows the colours of the system.
+priv fn follow_mac(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { vena.MacHost, ui.WindowHost, std.sys.Fs } {
+    let i = vena.MacHost.picked()
+    if i >= 0 && i.to_u64() < COMMANDS.len() {
+        let c = COMMANDS[i.to_u64()].0
+        let _ = r.send(mut s, ui.app.MAIN, .Do(c), { mut s, move m, mut cmds => s.update(move m, mut cmds) })
+        r.invalidate(ui.app.MAIN)
     }
-    let _ = std.sys.Process.run(std.sys.argv_command(words)) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("The browser couldn't be opened"); return } }
+    let raw = vena.MacHost.look()
+    let look = Look.of(raw >> 24 == 1, raw & 0xffffff)
+    if look == s.look && s.dressed { return }
+    s.look = look
+    s.dressed = true
+    for t in mut s.terms { t.pane.set_custom_theme(look.terminal(), if look.dark { .Dark } else { .Light }) }
+    let _ = r.with_window(ui.app.MAIN, { mut w =>
+        let _ = w.set_theme(look.kit())
+        if vena.MAC { let _ = w.set_glass(ui.GlassKnobs { glass_opacity: 0.0, frost_opacity: 1.0, tint_alpha: 0.0, corner_radius: 0.0, tint_rgb: 0, style: .Regular, appearance: if look.dark { .Dark } else { .Light } }) }
+    })
+    r.invalidate(ui.app.MAIN)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, vena.MacHost } {
         let s = App {}
         let home = vena.session_path()
         let first: Option<str> = std.sys.Env.arg(0)
@@ -56,7 +66,7 @@ pub fn main() -> u8 {
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         let spec = ui.app.WindowSpec {
-            kind: .Standard { initial_size: s.win, min: .Some(ui.Size { w: 720.0, h: 420.0 }) }
+            kind: .Standard { initial_size: s.win, min: .Some(ui.Size { w: 720.0, h: 420.0 }), toolbar: .Unified { sidebar_w: 0.0 } }
             capacity: 4096
         }
         let shells = vena.Shells.new()
@@ -97,14 +107,17 @@ pub fn main() -> u8 {
             if !started {
                 started = true
                 let _ = r.with_window(ui.app.MAIN, { mut w => measure(mut s, w) })
+                vena.MacHost.menus(std.bytes.of_str(menu_bar()))
                 r.invalidate(ui.app.MAIN)
             }
+            follow_mac(mut s, mut r)
+            let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(s.pointer) })
             if std.mem.replace(mut s.copied, .None) is .Some(text) { let _ = ui.engine.host_clipboard_write(host, text) }
             if s.pasting { s.paste(ui.engine.host_clipboard_read(host) ?? ""); r.invalidate(ui.app.MAIN) }
 
             for id in std.mem.take(mut s.gone) { shells.stop(id) }
-            for id in std.mem.take(mut s.fresh) {
-                for t in mut s.terms { if t.id == id && !shells.start(t, s.folder) { t.ended = true; s.note = "The shell couldn't be started"; s.note_left = 6 } }
+            for (id, dir) in std.mem.take(mut s.fresh) {
+                for t in mut s.terms { if t.id == id && !shells.start(t, dir) { t.ended = true; s.note = "The shell couldn't be started"; s.note_left = 6 } }
             }
             for t in mut s.terms { if shells.pump(mut t, s.now) { typed = true; r.invalidate(ui.app.MAIN) } }
             serve(mut s, host)
@@ -114,7 +127,14 @@ pub fn main() -> u8 {
                 let _ = r.send(mut s, ui.app.MAIN, .TermClose(i), { mut s, move m, mut cmds => s.update(move m, mut cmds) })
                 r.invalidate(ui.app.MAIN)
             }
-            if std.mem.replace(mut s.link, .None) is .Some(url) { browse(mut s, url) }
+            if std.mem.replace(mut s.link, .None) is .Some(url) { if !vena.browse(url) { s.say("The browser couldn't be opened") } }
+            if std.mem.replace(mut s.reveal, .None) is .Some(path) { if !vena.show_file(path) { s.say("The file couldn't be shown") } }
+            if std.mem.replace(mut s.trash, .None) is .Some((paths, keep)) {
+                let gone: Vec<(str, str)> = []
+                for p in paths { if vena.to_trash(p) is .Some(now) { gone.push((p.clone(), now)) } }
+                s.binned(gone, paths.len(), keep)
+                r.invalidate(ui.app.MAIN)
+            }
 
             if s.ask is .Some(ask) && picker is .None {
                 s.ask = .None

@@ -1,0 +1,26 @@
+/// Search in the folder.
+namespace vena.app
+
+priv fn seeker(s: App, mut v: ui.View<Msg>) {
+    let l = s.look
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
+    v.row("seek", ui.Box { h: .Fixed(36.0), gap: 4.0, align: .Center, style: pad }) { mut v =>
+        v.field("text", "Search in folder", s.seek, field_look(mut v, l, s.seek.is_empty()), { move t => Msg.Seek(move t) })
+        mark(mut v, l, "exact", "Match case", "textformat", s.seek_exact, .SeekExact)
+    }
+    let n = s.search.hits.len()
+    let count = if s.seek.is_empty() { "" } else if !s.search.done { "Searching… $n so far" } else if n == 0 { "Nothing found" } else if n == 1 { "1 result" } else { "$n results" }
+    v.row("count", ui.Box { h: .Fixed(28.0), align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) }) }) { mut v =>
+        v.text("n", count, words(mut v, l.quiet, 11.5, ui.FACE_REGULAR))
+    }
+}
+
+priv fn hit(s: App, mut v: ui.View<Msg>, i: u64) {
+    let l = s.look
+    let h = s.search.hits[i]
+    pill(s, mut v, i, 0, false) { mut v =>
+        icon(mut v, l, vena.base(h.file))
+        v.text_box("where", "${vena.base(h.file)}:${h.row + 1}", .Fixed(96.0), .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_REGULAR))
+        v.text_box("line", h.line.trim(), .Fill, .Fixed(16.0), words(mut v, l.soft, 11.5, ui.FACE_MONO))
+    }
+}

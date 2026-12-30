@@ -12,14 +12,14 @@ priv fn text(s: App, mut v: ui.View<Msg>, d: Doc, p: vena.Pane) {
     let fit = (std.num.max(p.w - vena.GUTTER, p.cw) / p.cw).to_u64() + 1
     let bad = s.trouble()
     let pair: Option<(u64, u64)> = if c.focused { c.pair() } else { .None }
-    v.stack("code", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(rgb(BACK)), clip_children: true }) }) { mut v =>
+    v.stack("code", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(s.look.back), clip_children: true }) }) { mut v =>
         let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * vena.LINE_H - top, sticky: .None, count }
         v.list("rows", ui.Box.fill(), at) { mut v =>
             let spans: Vec<syntax.Span> = []
             let lexer = c.lexer_at(first)
             for i in first..end { line(s, mut v, c, i, skip, fit, p.cw, pair, bad, mut lexer, mut spans) }
         }
-        if s.hints is .Some(h) { hints(mut v, c, h, p, skip) }
+        if s.hints is .Some(h) { hints(s, mut v, c, h, p, skip) }
         let tall = count.to_f32() * vena.LINE_H + vena.PAD * 2.0
         if tall > p.h {
             let size = std.num.max(p.h * p.h / tall, 28.0)
@@ -28,7 +28,7 @@ priv fn text(s: App, mut v: ui.View<Msg>, d: Doc, p: vena.Pane) {
                 v.space()
                 v.col("track", ui.Box { w: .Fixed(9.0), h: .Fill }) { mut v =>
                     v.spacer("y", .Fixed(1.0), .Fixed(std.num.clamp(y, 0.0, p.h - size)))
-                    v.rect("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(size), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.16)), radius: 3.0 }) })
+                    v.rect("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(size), style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(s.look.ink, 0.16)), radius: 3.0 }) })
                 }
             }
         }
@@ -58,7 +58,7 @@ priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: 
     let worst: Option<vena.Level> = .None
     for q in bad { if q.row == i && (worst is .None || q.level is .Error) { worst = .Some(q.level) } }
     v.stack_ix(i, ui.Box { h: .Fixed(vena.LINE_H) }) { mut v =>
-        if here && from_ == to { v.rect("here", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(0x1b1616)) }) }) }
+        if here && from_ == to { v.rect("here", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.here) }) }) }
         if s.find.on && s.find.of == .Some((s.at, c.revision)) {
             // The matches are in order, so the first one of the line is found by halving.
             let lo: u64 = 0
@@ -70,19 +70,19 @@ priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: 
             let shown: u64 = 0
             while lo < s.find.spans.len() && s.find.spans[lo].0 <= b && shown < 60 {
                 let (x, y) = s.find.spans[lo]
-                band(mut v, "m$shown", c, a, b, x, std.num.min(y, b), skip, cw, ui.Color.from_rgb(0xf0b985, 0.24))
+                band(mut v, "m$shown", c, a, b, x, std.num.min(y, b), skip, cw, ui.Color.with_alpha(s.look.warn, 0.28))
                 lo += 1
                 shown += 1
             }
         }
-        if from_ < to && from_ <= b && to > a { band(mut v, "picked", c, a, b, from_, to, skip, cw, rgb(if c.focused { PICKED } else { 0x352c2c })) }
+        if from_ < to && from_ <= b && to > a { band(mut v, "picked", c, a, b, from_, to, skip, cw, if c.focused { s.look.picked } else { s.look.edge }) }
         if pair is .Some((x, y)) {
-            if x >= a && x < b { band(mut v, "p0", c, a, b, x, x + 1, skip, cw, rgb(LIT)) }
-            if y >= a && y < b { band(mut v, "p1", c, a, b, y, y + 1, skip, cw, rgb(LIT)) }
+            if x >= a && x < b { band(mut v, "p0", c, a, b, x, x + 1, skip, cw, s.look.lit) }
+            if y >= a && y < b { band(mut v, "p1", c, a, b, y, y + 1, skip, cw, s.look.lit) }
         }
         v.row("text", ui.Box { h: .Fill }) { mut v =>
             let mono = code_font()
-            let num = v.style(ui.Style { color: .Some(rgb(if worst is .Some(l) { level_ink(l) } else if here { SOFT } else { FAINT })), font: ui.Font { align: .Right, ..mono }, skip_text_measure: true })
+            let num = v.style(ui.Style { color: .Some(if worst is .Some(l) { level_ink(s.look, l) } else if here { s.look.soft } else { s.look.faint }), font: ui.Font { align: .Right, ..mono }, skip_text_measure: true })
             v.text_box("n", "${i + 1}", .Fixed(vena.GUTTER - 16.0), .Fixed(vena.LINE_H), num)
             v.spacer("s", .Fixed(16.0), .Fill)
             // One huge line isn't coloured, so that it can't slow the window.
@@ -94,7 +94,7 @@ priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: 
                 let (part, lead, wide) = c.piece(a + sp.start, a + sp.end, mut col, skip, fit)
                 if wide == 0 { continue }
                 if lead > 0 { v.spacer("lead", .Fixed(lead.to_f32() * cw), .Fill) }
-                let st = v.style(ui.Style { color: .Some(rgb(tone_ink(sp.tone))), font: mono, skip_text_measure: true })
+                let st = v.style(ui.Style { color: .Some(tone_ink(s.look, sp.tone)), font: mono, skip_text_measure: true })
                 v.text_box("$k", part, .Fixed(wide.to_f32() * cw), .Fixed(vena.LINE_H), st)
             }
         }
@@ -109,7 +109,7 @@ priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: 
                 v.spacer("y", .Fixed(1.0), .Fixed(vena.LINE_H - 3.0))
                 v.row("x", ui.Box { h: .Fixed(2.0) }) { mut v =>
                     v.spacer("s", .Fixed(l), .Fill)
-                    v.rect("r", ui.Box { w: .Fixed(r - l), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(level_ink(q.level))), radius: 1.0 }) })
+                    v.rect("r", ui.Box { w: .Fixed(r - l), h: .Fill, style: v.style(ui.Style { bg: .Some(level_ink(s.look, q.level)), radius: 1.0 }) })
                 }
             }
             k += 1
@@ -119,7 +119,7 @@ priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: 
             if col >= skip {
                 v.row("caret", ui.Box { h: .Fill }) { mut v =>
                     v.spacer("s", .Fixed(x_of(col, skip, cw)), .Fill)
-                    v.rect("r", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(RED)) }) })
+                    v.rect("r", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.accent) }) })
                 }
             }
         }
@@ -127,7 +127,7 @@ priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: 
 }
 
 /// What could be typed, in a box by the caret.
-priv fn hints(mut v: ui.View<Msg>, c: vena.Code, h: Hints, p: vena.Pane, skip: u64) {
+priv fn hints(s: App, mut v: ui.View<Msg>, c: vena.Code, h: Hints, p: vena.Pane, skip: u64) {
     let n = std.num.min(h.shown.len(), 8)
     let tall = n.to_f32() * 24.0 + 8.0
     let y = vena.PAD + (c.row_of(c.caret) + 1).to_f32() * vena.LINE_H - c.top
@@ -137,15 +137,15 @@ priv fn hints(mut v: ui.View<Msg>, c: vena.Code, h: Hints, p: vena.Pane, skip: u
         v.spacer("y", .Fixed(1.0), .Fixed(std.num.max(top, 0.0)))
         v.row("x", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.spacer("s", .Fixed(x), .Fill)
-            let look = v.style(ui.Style { bg: .Some(rgb(0x211b1b)), border: .Some(rgb(LIT)), border_w: 1.0, radius: 7.0, pad: ui.Insets.all(4.0), clip_children: true })
+            let look = v.style(ui.Style { bg: .Some(s.look.raised), border: .Some(s.look.lit), border_w: 1.0, radius: 7.0, pad: ui.Insets.all(4.0), clip_children: true })
             v.col("box", ui.Box { w: .Fixed(420.0), h: .Fill, style: look }) { mut v =>
                 let first = std.num.min(std.num.max(h.mark, 4) - 4, h.shown.len() - n)
                 for i in first..first + n {
                     let item = h.items[h.shown[i]]
-                    v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(if i == h.mark { rgb(PICKED) } else { ui.Color.clear() }), hover_bg: .Some(rgb(LIT)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+                    v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(if i == h.mark { s.look.picked } else { ui.Color.clear() }), hover_bg: .Some(s.look.lit), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
                         v.on_click(.Hint(i))
-                        v.text("label", item.label, words(mut v, INK, 12.5, ui.FACE_MONO))
-                        v.text_box("detail", item.detail, .Fill, .Fixed(16.0), words(mut v, QUIET, 11.5, ui.FACE_REGULAR))
+                        v.text("label", item.label, words(mut v, s.look.ink, 12.5, ui.FACE_MONO))
+                        v.text_box("detail", item.detail, .Fill, .Fixed(16.0), words(mut v, s.look.quiet, 11.5, ui.FACE_REGULAR))
                     }
                 }
             }

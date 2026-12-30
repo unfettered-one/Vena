@@ -12,6 +12,8 @@ pub struct Session {
     pub term: bool = false
     pub size: f64 = 13.0
     pub recent: Vec<str> = []
+    pub projects: Vec<str> = []
+    pub side_w: f64 = 260.0
 }
 
 pub fn session_path() -> str needs { std.sys.Env } {

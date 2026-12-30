@@ -1,0 +1,124 @@
+namespace vena
+
+priv fn lex_markup(mut l: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    let bytes: [u8] = line
+    let at = 0u64
+    let script: Vec<syntax.Span> = []
+    if bytes.len() == 0 && l.tag is .Script { syntax.lex_line(mut l.native, line, mut out) }
+    while at < bytes.len() {
+        if l.tag is .Script || l.tag is .Style {
+            let end = lex_markup_close(line, at, if l.tag is .Script { "script" } else { "style" })
+            if l.tag is .Script {
+                if at == 0 && end == bytes.len() {
+                    syntax.lex_line(mut l.native, line, mut out)
+                    return
+                }
+                if end > at {
+                    syntax.lex_line(mut l.native, line[at..end], mut script)
+                    for span in script { lex_emit(mut out, at + span.start, at + span.end, span.tone) }
+                }
+            } else { lex_css(mut l, line, at, end, mut out) }
+            at = end
+            if at < bytes.len() {
+                l.tag = .Text
+                l.open = .None
+                l.native = syntax.start("")
+                l.css_value = false
+                l.css_depth = 0
+            }
+        } else {
+            let run = lex_markup_token(mut l, line, at)
+            lex_emit(mut out, at, run.end, run.tone)
+            at = run.end
+        }
+    }
+}
+
+priv fn lex_markup_close(line: str, start: u64, name: str) -> u64 {
+    let bytes: [u8] = line
+    let at = start
+    let width = name.len() + 2
+    while at < bytes.len() {
+        if bytes[at] == '<' && bytes.len() - at >= width && bytes[at + 1] == '/'
+            && lex_tag_name(bytes, at + 2, name) {
+            let next = lex_byte(bytes, at + width)
+            if next == '>' || next == '/' || std.text.is_ascii_space(next) || at + width == bytes.len() { return at }
+        }
+        at += 1
+    }
+    at
+}
+
+priv fn lex_tag_name(bytes: [u8], at: u64, name: str) -> bool {
+    for i in 0..name.len() {
+        if std.text.ascii_lower(bytes[at + i]) != name.byte(i) { return false }
+    }
+    true
+}
+
+priv fn lex_markup_token(mut l: Lexer, line: str, at: u64) -> syntax.Run {
+    let bytes: [u8] = line
+    let b = bytes[at]
+    match l.open {
+        .MarkupComment => return lex_markup_delimited(mut l.open, line, at, "-->", .Comment),
+        .Cdata => return lex_markup_delimited(mut l.open, line, at, "]]>", .StringLit),
+        .Quote { byte, .. } => return syntax.Run { end: lex_quote(mut l.open, bytes, at, byte, 1, 0, true, false), tone: .StringLit },
+        _ => (),
+    }
+    if l.tag is .Text {
+        if b == '<' {
+            if std.text.matches_at(line, at, "<!--") {
+                l.open = .MarkupComment
+                return lex_markup_delimited(mut l.open, line, at + 4, "-->", .Comment)
+            }
+            if std.text.matches_at(line, at, "<![CDATA[") {
+                l.open = .Cdata
+                return lex_markup_delimited(mut l.open, line, at + 9, "]]>", .StringLit)
+            }
+            let next = lex_byte(bytes, at + 1)
+            if next == '/' || next == '!' || next == '?' {
+                l.tag = .Closing
+                return syntax.Run { end: at + 2, tone: .Punctuation }
+            }
+            if lex_word_start(next) { l.tag = .Name }
+            return syntax.Run { end: at + 1, tone: .Punctuation }
+        }
+        let end = at + 1
+        while end < bytes.len() && bytes[end] != '<' { end += 1 }
+        return syntax.Run { end: end, tone: .Plain }
+    }
+    if std.text.is_ascii_space(b) { return syntax.Run { end: lex_spaces(bytes, at), tone: .Space } }
+    if b == '>' || ((b == '/' || b == '?') && lex_byte(bytes, at + 1) == '>') {
+        if b == '>' && l.tag is .ScriptTag {
+            l.tag = .Script
+            l.native = syntax.start("js")
+        } else if b == '>' && l.tag is .StyleTag { l.tag = .Style }
+        else { l.tag = .Text }
+        return syntax.Run { end: at + (if b == '>' { 1u64 } else { 2u64 }), tone: .Punctuation }
+    }
+    if lex_is_quote(b) {
+        l.open = .Quote { byte: b, width: 1, escapes: false, multiline: true, doubled: false }
+        return syntax.Run { end: lex_quote(mut l.open, bytes, at + 1, b, 1, 0, true, false), tone: .StringLit }
+    }
+    if lex_word_start(b) || b == ':' || b == '@' || std.text.is_ascii_digit(b) {
+        let end = at + 1
+        while lex_markup_name(lex_byte(bytes, end)) { end += 1 }
+        if l.tag is .Name || l.tag is .Closing {
+            if l.tag is .Name && l.active is .Html && end - at == 6 && lex_tag_name(bytes, at, "script") { l.tag = .ScriptTag }
+            else if l.tag is .Name && l.active is .Html && end - at == 5 && lex_tag_name(bytes, at, "style") { l.tag = .StyleTag }
+            else { l.tag = .Attributes }
+            return syntax.Run { end: end, tone: .Type }
+        }
+        let tone: syntax.Tone = if at > 0 && bytes[at - 1] == '=' { .StringLit } else { .Property }
+        return syntax.Run { end: end, tone: tone }
+    }
+    syntax.Run { end: lex_char_end(bytes, at), tone: lex_symbol(b) }
+}
+
+priv fn lex_markup_name(b: u8) -> bool { lex_word_byte(b) || b == '-' || b == ':' || b == '.' }
+
+priv fn lex_markup_delimited(mut open: LexOpen, line: str, at: u64, close: str, tone: syntax.Tone) -> syntax.Run {
+    let end = line.find_from(close, at) catch { NotFound { .. } => return syntax.Run { end: line.len(), tone: tone } }
+    open = .None
+    syntax.Run { end: end + close.len(), tone: tone }
+}

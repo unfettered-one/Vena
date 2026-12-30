@@ -1,0 +1,83 @@
+namespace vena
+
+priv fn lex_css(mut l: Lexer, source: str, start: u64, end: u64, mut out: Vec<syntax.Span>) {
+    let line: view str = source[..end]
+    let bytes: [u8] = line
+    let at = start
+    while at < end {
+        let b = bytes[at]
+        let run = lex_css_token(mut l, line, at, b)
+        lex_emit(mut out, at, run.end, run.tone)
+        at = run.end
+    }
+}
+
+priv fn lex_css_token(mut l: Lexer, line: str, at: u64, b: u8) -> syntax.Run {
+    let bytes: [u8] = line
+    let next = lex_byte(bytes, at + 1)
+    if l.open is .Block(depth) {
+        return syntax.Run { end: lex_block(mut l.open, line, at, "/*", "*/", false, depth), tone: .Comment }
+    }
+    if l.open is .Quote { byte, .. } {
+        return syntax.Run { end: lex_css_quote(mut l.open, bytes, at, byte), tone: .StringLit }
+    }
+    if b == '/' && next == '*' {
+        return syntax.Run { end: lex_block(mut l.open, line, at + 2, "/*", "*/", false, 1), tone: .Comment }
+    }
+    if b == '/' && next == '/' && (l.active is .Scss || l.active is .Less) { return syntax.Run { end: bytes.len(), tone: .Comment } }
+    if lex_is_quote(b) { return syntax.Run { end: lex_css_quote(mut l.open, bytes, at + 1, b), tone: .StringLit } }
+    if std.text.is_ascii_space(b) { return syntax.Run { end: lex_spaces(bytes, at), tone: .Space } }
+    if lex_number_start(bytes, at) {
+        let end = lex_number(bytes, at, false)
+        if lex_byte(bytes, end) == '%' { end += 1 }
+        else { end = lex_css_name(bytes, end) }
+        return syntax.Run { end: end, tone: .Number }
+    }
+    if (b == '@' || b == '$' || b == '#' || b == '.') && (lex_word_byte(next) || next == '-') {
+        let tone: syntax.Tone = match b {
+            '@' if l.active is .Less && l.css_value => .Variable,
+            '@' => .Keyword,
+            '$' => .Variable,
+            '#' if l.css_value => .Constant,
+            _ => .Type,
+        }
+        return syntax.Run { end: lex_css_name(bytes, at + 1), tone: tone }
+    }
+    if lex_word_start(b) || (b == '-' && (lex_word_start(next) || next == '-')) {
+        let end = lex_css_name(bytes, at)
+        let after = lex_byte(bytes, lex_spaces(bytes, end))
+        let tone: syntax.Tone = if !l.css_value && l.css_depth > 0 && after == ':' { .Property }
+            else if after == '(' { .Function } else if !l.css_value { .Type } else { .Plain }
+        return syntax.Run { end: end, tone: tone }
+    }
+    match b {
+        '{' => {
+            if l.css_depth < std.u32.MAX { l.css_depth += 1 }
+            l.css_value = false
+        },
+        '}' => {
+            if l.css_depth > 0 { l.css_depth -= 1 }
+            l.css_value = false
+        },
+        ';' => l.css_value = false,
+        ':' if l.css_depth > 0 => l.css_value = true,
+        _ => (),
+    }
+    syntax.Run { end: lex_char_end(bytes, at), tone: lex_symbol(b) }
+}
+
+priv fn lex_css_quote(mut open: LexOpen, bytes: [u8], at: u64, byte: u8) -> u64 {
+    let end = lex_quote(mut open, bytes, at, byte, 1, '\\', false, false)
+    if end == bytes.len() && end > at && bytes[end - 1] == '\\' {
+        let from = end
+        while from > at && bytes[from - 1] == '\\' { from -= 1 }
+        if (end - from) % 2 == 1 { open = .Quote { byte: byte, width: 1, escapes: true, multiline: true, doubled: false } }
+    }
+    end
+}
+
+priv fn lex_css_name(bytes: [u8], start: u64) -> u64 {
+    let at = start
+    while lex_word_byte(lex_byte(bytes, at)) || lex_byte(bytes, at) == '-' { at += 1 }
+    at
+}

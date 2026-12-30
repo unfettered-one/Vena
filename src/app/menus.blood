@@ -1,0 +1,63 @@
+/// The menus: the ones at the top of a Mac's screen, and the one that a right-click opens in the tree.
+namespace vena.app
+
+/// The menu bar, one line for each item. `src/system/mac/host.m` says how it is read.
+pub fn menu_bar() -> str {
+    let out = ""
+    let menus: [(str, [Option<Command>]); 5] = [
+        ("File", [.Some(.NewFile), .Some(.MakeFile), .Some(.NewFolder), .None, .Some(.OpenFile), .Some(.OpenFolder), .Some(.CloseFolder), .None, .Some(.Save), .Some(.SaveAs), .Some(.SaveAll), .None, .Some(.CloseTab)])
+        ("Edit", [.None, .Some(.Find), .Some(.Search), .None, .Some(.Comment)])
+        ("View", [.Some(.Palette), .None, .Some(.ToggleSide), .Some(.ShowFiles), .Some(.ToggleTerm)])
+        ("Go", [.Some(.GoFile), .Some(.GoLine), .None, .Some(.Define), .Some(.Describe), .Some(.NextProblem), .None, .Some(.NextTab), .Some(.LastTab)])
+        ("Terminal", [.Some(.NewTerm)])
+    ]
+    for (name, items) in menus {
+        out.push("$name\n")
+        for item in items {
+            if item is .Some(c) { out.push(bar_line(c)) }
+            out.push("\n")
+        }
+    }
+    out.trim_end().clone()
+}
+
+priv fn bar_line(c: Command) -> str {
+    for i in 0..COMMANDS.len() { if COMMANDS[i].0 == c { return "$i\t${COMMANDS[i].1}\t${COMMANDS[i].2}" } }
+    ""
+}
+
+/// Opens the menu for a row of the tree, or for the folder itself under the rows.
+fn App.tree_menu(mut s: App, i: u64, x: f32, y: f32) {
+    let path = s.row_path(i) ?? ""
+    s.files.focused = true
+    if !s.files.picked.contains(path) { s.pick_only(path) }
+    s.files.cursor = path.clone()
+    let on = !path.is_empty()
+    let groups: [Vec<Command>; 6] = [
+        if on && !s.is_dir(path) { [.Open] } else { [] }
+        [.MakeFile, .NewFolder]
+        if on { [.Rename, .Duplicate, .CopyFile, .CutFile] } else { [] }
+        if s.files.clip.is_empty() { [] } else { [.PasteFile] }
+        if on { [.CopyPath, .CopyShort, .TermHere, .Reveal] } else { [.TermHere, .Reveal] }
+        if on { [.Trash] } else { [] }
+    ]
+    let rows: Vec<Option<Command>> = []
+    for group in groups {
+        if group.is_empty() { continue }
+        if !rows.is_empty() { rows.push(.None) }
+        for c in group { rows.push(.Some(c)) }
+    }
+    if !s.files.steps.is_empty() { rows.push(.Some(.UndoFile)) }
+    s.menu = .Some(Popup { x, y, rows: move rows })
+}
+
+fn App.menu_mark(mut s: App, down: bool) {
+    let .Some(m) = std.mem.replace(mut s.menu, .None) else { return }
+    let n = m.rows.len()
+    let at = if m.mark is .Some(i) { i } else if down { n - 1 } else { 0 }
+    for _ in 0..n {
+        at = if down { (at + 1) % n } else { (at + n - 1) % n }
+        if m.rows[at] is .Some(_) { break }
+    }
+    s.menu = .Some(Popup { mark: .Some(at), ..m })
+}

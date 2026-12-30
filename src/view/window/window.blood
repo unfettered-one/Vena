@@ -3,23 +3,45 @@ namespace vena.app
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     let size = v.vp()
+    let l = s.look
     let lay = s.lay(ui.Size { w: size.w, h: size.h })
-    let root = v.style(ui.Style { bg: .Some(rgb(BACK)), clip_children: true })
-    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.row("body", ui.Box { h: .Fixed(size.h - STATUS_H) }) { mut v =>
-            if s.side_on { side(s, mut v, lay) }
-            v.col("main", ui.Box { w: .Fixed(lay.main_w), h: .Fill }) { mut v =>
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            if lay.side_w > 0.0 { side(s, mut v, lay) }
+            v.col("main", ui.Box { w: .Fixed(lay.main_w), h: .Fill, style: v.style(ui.Style { bg: .Some(l.back), clip_children: true }) }) { mut v =>
                 tabs(s, mut v, lay)
                 if s.find.on { finder(s, mut v) }
                 if s.at < s.docs.len() { text(s, mut v, s.docs[s.at], s.pane_in(lay)) } else { welcome(s, mut v, lay) }
                 if s.term_on { dock(s, mut v, lay) }
+                status(s, mut v)
             }
         }
-        v.col("foot", ui.Box { h: .Fill, justify: .End }) { mut v => status(s, mut v) }
+        if lay.side_w > 0.0 { grip(mut v, l, lay.side_w) }
+        if s.files.carry is .Some(c) && c.moved { ghost(mut v, l, c) }
         if s.list is .Some(list) { chooser(s, mut v, list, size.w) }
+        if s.menu is .Some(m) { popup(s, mut v, m, size) }
         if s.leave is .Some(leave) { question(s, mut v, leave, size.w) }
     }
-    if s.list is .None && s.leave is .None { shortcuts(s, mut v) }
+    if s.list is .None && s.leave is .None && s.menu is .None { shortcuts(s, mut v) }
+}
+
+/// The edge of the sidebar, which can be dragged.
+priv fn grip(mut v: ui.View<Msg>, l: Look, at: f32) {
+    v.row("grip", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("s", .Fixed(at - 3.0), .Fill)
+        v.stack("edge", ui.Box { w: .Fixed(6.0), h: .Fill }) { mut v =>
+            v.row("line", ui.Box { h: .Fill }) { mut v =>
+                v.spacer("s", .Fixed(2.0), .Fill)
+                v.rect("r", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.edge) }) })
+            }
+        }
+        v.on_input({ move e => match e.kind {
+            .Down { button: .Left, .. } => .Take
+            .Move => if e.x < 0.0 || e.x > 6.0 { .Send(.Width(e.rect.x + e.x)) } else { .Send(.Point(.ResizeEW)) }
+            .Up { .. } | .Leave => .Send(.Point(.Default))
+            _ => .Pass
+        } })
+    }
 }
 
 /// A box over the window blocks the keys that are declared outside it, so an open box declares them itself.
@@ -27,6 +49,12 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
     if s.leave is .Some(_) {
         v.key(.Enter, ui.Mods {}, .Answer(.Save))
+        return
+    }
+    if s.menu is .Some(_) {
+        v.key(.Up, ui.Mods {}, .MenuMark(false))
+        v.key(.Down, ui.Mods {}, .MenuMark(true))
+        v.key(.Enter, ui.Mods {}, .MenuTake)
         return
     }
     if s.list is .Some(_) {
@@ -61,6 +89,8 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'F' }, more, .Do(.Search))
     v.key(.Char { ch: 'g' }, more, .Next(false))
     v.key(.Char { ch: 'G' }, more, .Next(false))
+    v.key(.Char { ch: 'e' }, more, .Do(.ShowFiles))
+    v.key(.Char { ch: 'E' }, more, .Do(.ShowFiles))
     v.key(.Char { ch: 'j' }, more, .Do(.NewTerm))
     v.key(.Char { ch: 'J' }, more, .Do(.NewTerm))
     v.key(.Char { ch: ']' }, more, .Do(.NextTab))

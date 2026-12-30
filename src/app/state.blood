@@ -33,8 +33,23 @@ pub enum Msg {
     Close(u64)
     Answer(Answer)
     Show(Side)
-    Row(u64)
+    TreeDown { i: u64, clicks: u32, mods: ui.Mods, x: f32, y: f32 }
+    TreeMove { i: u64, x: f32, y: f32 }
+    TreeUp { copy: bool }
+    TreeStop
+    TreeMenu { i: u64, x: f32, y: f32 }
+    TreeFocus(bool)
+    TreeKey(ui.KeyIn, ui.Mods)
+    TreeLetter(str)
+    Over(Option<u64>)
+    Sift(str)
     Slide(f32)
+    MenuMark(bool)
+    MenuTake
+    MenuPick(Command)
+    Width(f32)
+    Point(ui.PointerCursor)
+    Project(u64)
     Make(str)
     Made
     List(List)
@@ -72,6 +87,8 @@ pub struct Doc {
     stamp: Option<vena.Stamp> = .None
     /// The file on disk isn't the one that was read.
     changed: bool = false
+    /// Only looked at, so the next file takes its tab.
+    glance: bool = false
 }
 
 pub fn Doc.dirty(d: Doc) -> bool { d.code.version != d.saved }
@@ -105,8 +122,15 @@ pub struct App {
     query: str = ""
     found: Vec<str> = []
     mark: u64 = 0
-    /// The name of a file or folder that is being made.
-    making: Option<(str, bool)> = .None
+    files: Explorer = Explorer {}
+    menu: Option<Popup> = .None
+    side_w: f32 = 260.0
+    look: Look = Look.of(true, 0x0a84ff)
+    /// The window has these colours too.
+    dressed: bool = false
+    pointer: ui.PointerCursor = .Default
+    /// The folders that were open before, the last one first.
+    projects: Vec<str> = []
     terms: Vec<vena.Term> = []
     term_at: u64 = 0
     term_on: bool = false
@@ -127,9 +151,13 @@ pub struct App {
     copied: Option<str> = .None
     pasting: bool = false
     ask: Option<vena.Ask> = .None
-    fresh: Vec<u64> = []
+    /// Shells to start, and the folder of each.
+    fresh: Vec<(u64, str)> = []
     gone: Vec<u64> = []
     link: Option<str> = .None
+    reveal: Option<str> = .None
+    /// Files for the Trash, and whether that can be undone.
+    trash: Option<(Vec<str>, bool)> = .None
     keep: bool = false
     want: Option<Want> = .None
     wait_items: u64 = 0

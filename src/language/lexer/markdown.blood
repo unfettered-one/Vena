@@ -1,0 +1,135 @@
+namespace vena
+
+priv fn lex_markdown(mut l: Lexer, line: str, mut out: Vec<syntax.Span>) -> bool {
+    let bytes: [u8] = line
+    let first = lex_spaces(bytes, 0)
+    let b = lex_byte(bytes, first)
+    let width = if first <= 3 && (b == '`' || b == '~') { lex_run(bytes, first, b) - first } else { 0u64 }
+    if l.fence_width > 0 {
+        if b != l.fence_byte || width < l.fence_width || lex_spaces(bytes, first + width) != bytes.len() { return false }
+        l = Lexer.start("markdown")
+        lex_emit(mut out, 0, bytes.len(), .Info)
+        return true
+    }
+    if l.open is .MarkdownComment {
+        let run = lex_markup_delimited(mut l.open, line, 0, "-->", .Comment)
+        lex_emit(mut out, 0, run.end, run.tone)
+        lex_md_inline(mut l.open, line, run.end, .Plain, mut out)
+        return true
+    }
+    if width >= 3 && (b != '`' || std.bytes.find_byte(bytes, first + width, bytes.len(), '`') == bytes.len()) {
+        let info = lex_spaces(bytes, first + width)
+        let end = info
+        while end < bytes.len() && !std.text.is_ascii_space(bytes[end]) { end += 1 }
+        let name: view str = line[info..end]
+        let child = Lexer.start(name)
+        l.active = if child.active is .Markdown { .Native } else { child.active }
+        l.native = child.native
+        l.fence_width = width
+        l.fence_byte = b
+        lex_emit(mut out, 0, bytes.len(), .Info)
+        return true
+    }
+    let heading = if first <= 3 && b == '#' { lex_run(bytes, first, '#') } else { first }
+    if heading > first && heading - first <= 6 && (heading == bytes.len() || std.text.is_ascii_space(bytes[heading])) {
+        lex_emit(mut out, 0, heading, .Keyword)
+        lex_md_inline(mut l.open, line, heading, .Keyword, mut out)
+    } else { lex_md_inline(mut l.open, line, 0, .Plain, mut out) }
+    true
+}
+
+priv fn lex_md_inline(mut open: LexOpen, line: str, start: u64, base: syntax.Tone, mut out: Vec<syntax.Span>) {
+    let bytes: [u8] = line
+    let at = start
+    let plain = start
+    let budget = bytes.len() - start
+    while at < bytes.len() {
+        let b = bytes[at]
+        if b == '\\' && at + 1 < bytes.len() {
+            at = lex_char_end(bytes, at + 1)
+            continue
+        }
+        let end = at
+        let tone = base
+        let advance = at + 1
+        if b == '`' || b == '*' || b == '_' || b == '~' {
+            let run = lex_run(bytes, at, b)
+            let count = run - at
+            advance = run
+            if b == '`' || (b == '~' && count == 2) || ((b == '*' || b == '_') && count <= 3) {
+                end = lex_md_delimiter(bytes, run, b, count, mut budget)
+                tone = if b == '`' { .StringLit } else { .Keyword }
+            }
+        } else if b == '[' || (b == '!' && lex_byte(bytes, at + 1) == '[') {
+            let bracket = if b == '[' { at } else { at + 1 }
+            end = lex_md_link(bytes, bracket, mut budget)
+            tone = .Function
+        } else if b == '<' && std.text.matches_at(line, at, "<!--") {
+            open = .MarkdownComment
+            end = lex_markup_delimited(mut open, line, at + 4, "-->", .Comment).end
+            tone = .Comment
+        }
+        if end > at {
+            lex_emit(mut out, plain, at, base)
+            lex_emit(mut out, at, end, tone)
+            plain = end
+            at = end
+        } else { at = advance }
+    }
+    lex_emit(mut out, plain, bytes.len(), base)
+}
+
+priv fn lex_md_delimiter(bytes: [u8], start: u64, byte: u8, width: u64, mut budget: u64) -> u64 {
+    if byte != '`' && std.text.is_ascii_space(lex_byte(bytes, start)) { return 0 }
+    let at = start
+    while at < bytes.len() && budget > 0 {
+        budget -= 1
+        if bytes[at] == byte {
+            let end = at + 1
+            while end < bytes.len() && bytes[end] == byte && budget > 0 {
+                budget -= 1
+                end += 1
+            }
+            if end - at == width && lex_byte(bytes, end) != byte
+                && (byte == '`' || (at > start && !std.text.is_ascii_space(bytes[at - 1]))) { return end }
+            at = end
+        } else {
+            if byte != '`' && bytes[at] == '\\' && at + 1 < bytes.len() { at += 1 }
+            at += 1
+        }
+    }
+    0
+}
+
+priv fn lex_md_link(bytes: [u8], start: u64, mut budget: u64) -> u64 {
+    let at = start + 1
+    let depth = 1u64
+    while at < bytes.len() && budget > 0 {
+        budget -= 1
+        let b = bytes[at]
+        at += 1
+        if b == '\\' && at < bytes.len() { at += 1 }
+        else if b == '[' { depth += 1 }
+        else if b == ']' {
+            depth -= 1
+            if depth == 0 { break }
+        }
+    }
+    let b = lex_byte(bytes, at)
+    if depth > 0 || (b != '(' && b != '[') { return 0 }
+    let close = if b == '(' { ')' } else { ']' }
+    depth = 1
+    at += 1
+    while at < bytes.len() && budget > 0 {
+        budget -= 1
+        let c = bytes[at]
+        at += 1
+        if c == '\\' && at < bytes.len() { at += 1 }
+        else if c == b { depth += 1 }
+        else if c == close {
+            depth -= 1
+            if depth == 0 { return at }
+        }
+    }
+    0
+}

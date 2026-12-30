@@ -1,0 +1,30 @@
+/// Hands things to other programs.
+namespace vena
+
+priv fn hand_over(words: Vec<str>) -> bool needs { std.sys.Process } {
+    let _ = std.sys.Process.run(std.sys.argv_command(words)) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return false }
+    true
+}
+
+/// Opens a page in the browser. The address is one argument, and only web addresses are allowed.
+pub fn browse(url: str) -> bool needs { std.sys.Process } {
+    if !(url.starts_with("https://") || url.starts_with("http://")) { return true }
+    hand_over(match std.os.target() {
+        .MacOs => ["/usr/bin/open", url.clone()]
+        .Windows => ["C:\\Windows\\System32\\rundll32.exe", "url.dll,FileProtocolHandler", url.clone()]
+        _ => ["xdg-open", url.clone()]
+    })
+}
+
+/// Shows a file where it is, in Finder or its counterpart.
+pub fn show_file(path: str) -> bool needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => hand_over(["/usr/bin/open", "-R", path.clone()])
+        .Windows => {
+            // Explorer exits with 1 even when it worked.
+            let _ = hand_over(["C:\\Windows\\explorer.exe", "/select,$path"])
+            true
+        }
+        _ => hand_over(["xdg-open", dir(path)])
+    }
+}

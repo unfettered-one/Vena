@@ -1,0 +1,164 @@
+namespace vena
+
+priv struct LexRules {
+    line: str = "",
+    also_hash: bool = false,
+    block: str = "",
+    close: str = "",
+    nested: bool = false,
+    capitals: bool = false,
+    multiline: bool = false,
+    triple: bool = false,
+    backtick: bool = false,
+}
+
+priv fn lex_rules(mode: LexMode) -> LexRules {
+    match mode {
+        .Go => LexRules { line: "//", block: "/*", close: "*/", backtick: true },
+        .Java | .CSharp => LexRules { line: "//", block: "/*", close: "*/", capitals: true, triple: true },
+        .Cpp => LexRules { line: "//", block: "/*", close: "*/", capitals: true },
+        .Php => LexRules { line: "//", also_hash: true, block: "/*", close: "*/", capitals: true, multiline: true, backtick: true },
+        .Ruby => LexRules { line: "#", capitals: true, multiline: true, backtick: true },
+        .Lua => LexRules { line: "--" },
+        .Dart | .Scala => LexRules { line: "//", block: "/*", close: "*/", nested: true, capitals: true, triple: true },
+        .Elixir => LexRules { line: "#", capitals: true, multiline: true, triple: true },
+        .Haskell => LexRules { line: "--", block: "{-", close: "-}", nested: true, capitals: true },
+        .Zig => LexRules { line: "//" },
+        .R | .Perl | .Makefile => LexRules { line: "#", multiline: true, backtick: true },
+        .PowerShell => LexRules { line: "#", block: "<#", close: "#>", capitals: true, multiline: true },
+        .Dockerfile => LexRules {},
+        .Terraform => LexRules { line: "//", also_hash: true, block: "/*", close: "*/" },
+        .Graphql => LexRules { line: "#", capitals: true, triple: true },
+        _ => LexRules {},
+    }
+}
+
+priv fn lex_code(mut l: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    let rules = lex_rules(l.active)
+    let bytes: [u8] = line
+    let first = lex_spaces(bytes, 0)
+    let at = 0u64
+    while at < bytes.len() {
+        let start = at
+        let b = bytes[at]
+        let tone: syntax.Tone = .Plain
+        if !(l.open is .None) {
+            let run = lex_code_resume(mut l.open, rules, l.active, line, at)
+            at = run.end
+            tone = run.tone
+        } else if std.text.is_ascii_space(b) {
+            at = lex_spaces(bytes, at)
+            tone = .Space
+        } else if lex_code_open(mut l.open, rules, l.active, line, mut at) {
+            let run = lex_code_resume(mut l.open, rules, l.active, line, at)
+            at = run.end
+            tone = run.tone
+        } else if (rules.line.len() > 0 && b == rules.line.byte(0) && std.text.matches_at(line, at, rules.line))
+                || (b == '#' && (rules.also_hash || (l.active is .Dockerfile && at == first))) {
+            at = bytes.len()
+            tone = .Comment
+        } else if b == '#' && (l.active is .Cpp || l.active is .CSharp) && at == first {
+            at = lex_word_end(bytes, lex_spaces(bytes, at + 1))
+            tone = .Keyword
+        } else if b == '\\' && l.active is .Zig && lex_byte(bytes, at + 1) == '\\' {
+            at = bytes.len()
+            tone = .StringLit
+        } else if lex_number_start(bytes, at) {
+            at = lex_number(bytes, at, l.active is .Cpp)
+            tone = .Number
+        } else if lex_word_start(b) {
+            at = lex_code_word_end(bytes, at + 1, l.active)
+            tone = lex_code_word(l.active, rules, line, start, at, first)
+        } else if lex_sigil(l.active, b) && lex_word_start(lex_byte(bytes, at + 1)) {
+            at = lex_code_word_end(bytes, at + 2, l.active)
+            tone = lex_sigil_tone(l.active, line[start + 1..at], b)
+        } else {
+            at = lex_char_end(bytes, at)
+            tone = lex_symbol(b)
+        }
+        lex_emit(mut out, start, at, tone)
+    }
+}
+
+priv fn lex_sigil(mode: LexMode, b: u8) -> bool {
+    (b == '$' && (mode is .Php || mode is .Perl || mode is .PowerShell || mode is .Graphql || mode is .Makefile))
+        || (b == '@' && (mode is .Ruby || mode is .Perl || mode is .Zig || mode is .Graphql))
+        || (b == '%' && mode is .Perl) || (b == ':' && (mode is .Ruby || mode is .Elixir))
+}
+
+priv fn lex_sigil_tone(mode: LexMode, name: str, b: u8) -> syntax.Tone {
+    if b == ':' { return .Constant }
+    if b == '@' && (mode is .Zig || mode is .Graphql) { return .Function }
+    if mode is .PowerShell && (std.text.eq_ignore_ascii_case(name, "true")
+        || std.text.eq_ignore_ascii_case(name, "false") || std.text.eq_ignore_ascii_case(name, "null")) { return .Constant }
+    .Variable
+}
+
+priv fn lex_code_word_end(bytes: [u8], start: u64, mode: LexMode) -> u64 {
+    let at = lex_word_end(bytes, start)
+    if mode is .PowerShell || mode is .R {
+        let sep = if mode is .R { '.' } else { '-' }
+        while lex_byte(bytes, at) == sep && lex_word_start(lex_byte(bytes, at + 1)) {
+            at = lex_word_end(bytes, at + 2)
+        }
+    }
+    let suffix = lex_byte(bytes, at)
+    if ((mode is .Haskell && suffix == '\'') || ((mode is .Ruby || mode is .Elixir) && (suffix == '?' || suffix == '!')))
+        && !lex_word_byte(lex_byte(bytes, at + 1)) { at += 1 }
+    at
+}
+
+priv fn lex_code_word(mode: LexMode, rules: LexRules, line: str, start: u64, end: u64, first: u64) -> syntax.Tone {
+    let bytes: [u8] = line
+    if end - start <= 20 {
+        let word: view str = line[start..end]
+        let tone = if mode is .PowerShell || mode is .Dockerfile {
+            let owned = word.to_owned()
+            lex_words(mode, std.text.ascii_lower_str(owned))
+        } else { lex_words(mode, word) }
+        if !(tone is .Plain) { return tone }
+    }
+    if mode is .Zig && (bytes[start] == 'u' || bytes[start] == 'i') && end > start + 1 {
+        let at = start + 1
+        while at < end && std.text.is_ascii_digit(bytes[at]) { at += 1 }
+        if at == end { return .Type }
+    }
+    if rules.capitals && std.text.is_ascii_upper(bytes[start]) { return .Type }
+    let next = lex_byte(bytes, lex_spaces(bytes, end))
+    if next == '(' || (mode is .Makefile && start == first && next == ':' && lex_byte(bytes, end + 1) != '=') { return .Function }
+    if mode is .Terraform && next == '=' { return .Property }
+    .Plain
+}
+
+priv fn lex_number_start(bytes: [u8], at: u64) -> bool {
+    std.text.is_ascii_digit(bytes[at]) || (bytes[at] == '.' && std.text.is_ascii_digit(lex_byte(bytes, at + 1)))
+}
+
+priv fn lex_number(bytes: [u8], start: u64, apostrophe: bool) -> u64 {
+    let at = start
+    let radix = 10u8
+    if bytes[start] == '0' {
+        radix = match std.text.ascii_lower(lex_byte(bytes, start + 1)) { 'x' => 16, 'b' => 2, 'o' => 8, _ => 10 }
+        if radix != 10 { at += 2 }
+    }
+    let dot = false
+    let exponent = false
+    while at < bytes.len() {
+        let b = bytes[at]
+        let lower = std.text.ascii_lower(b)
+        if (b >= '0' && b <= '9' && (b - '0' < radix || exponent))
+            || (radix == 16 && !exponent && lower >= 'a' && lower <= 'f')
+            || b == '_' || (apostrophe && b == '\'' && std.text.is_ascii_hexdigit(lex_byte(bytes, at + 1))) {
+            at += 1
+        } else if b == '.' && !dot && !exponent && radix >= 10 && lex_byte(bytes, at + 1) != '.' {
+            dot = true
+            at += 1
+        } else if !exponent && ((radix == 10 && lower == 'e') || (radix == 16 && lower == 'p')) {
+            exponent = true
+            at += 1
+            let sign = lex_byte(bytes, at)
+            if sign == '+' || sign == '-' { at += 1 }
+        } else { break }
+    }
+    at
+}

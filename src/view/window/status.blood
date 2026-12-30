@@ -2,12 +2,12 @@
 namespace vena.app
 
 priv fn status(s: App, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), pad: ui.Insets.xy(12.0, 0.0) })
+    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
     v.row("status", ui.Box { h: .Fixed(STATUS_H), gap: 16.0, align: .Center, style: st }) { mut v =>
-        let quiet = words(mut v, QUIET, 11.5, ui.FACE_REGULAR)
+        let quiet = words(mut v, s.look.quiet, 11.5, ui.FACE_REGULAR)
         if !s.branch.is_empty() {
             v.row("branch", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
-                v.system_symbol("s", "arrow.triangle.branch", 12.0, 10.0, 1u8, .Color { color: rgb(QUIET) })
+                v.system_symbol("s", "arrow.triangle.branch", 12.0, 10.0, 1u8, .Color { color: s.look.quiet })
                 v.text("name", s.branch, quiet)
             }
         }
@@ -17,8 +17,8 @@ priv fn status(s: App, mut v: ui.View<Msg>) {
             let row = s.docs[s.at].code.row_of(s.docs[s.at].code.caret)
             for q in bad { if q.row == row && said is .None { said = .Some(q.clone()) } }
         }
-        if s.note.is_empty() && said is .Some(q) { v.text_box("said", q.text.replace("\n", " "), .Fill, .Fixed(16.0), words(mut v, level_ink(q.level), 11.5, ui.FACE_MEDIUM)) }
-        else if !s.note.is_empty() { v.text("note", s.note, words(mut v, 0xf0b985, 11.5, ui.FACE_MEDIUM)) }
+        if s.note.is_empty() && said is .Some(q) { v.text_box("said", q.text.replace("\n", " "), .Fill, .Fixed(16.0), words(mut v, level_ink(s.look, q.level), 11.5, ui.FACE_MEDIUM)) }
+        else if !s.note.is_empty() { v.text("note", s.note, words(mut v, s.look.warn, 11.5, ui.FACE_MEDIUM)) }
         else if s.at < s.docs.len() && !s.docs[s.at].path.is_empty() { v.text("path", vena.inside(s.folder, s.docs[s.at].path), quiet) }
         if !(s.note.is_empty() && said is .Some(_)) { v.space() }
         if s.at >= s.docs.len() { return }
@@ -27,7 +27,7 @@ priv fn status(s: App, mut v: ui.View<Msg>) {
         if !bad.is_empty() {
             v.row("bad", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
                 v.on_click(.Do(.NextProblem))
-                v.text("n", if bad.len() == 1 { "1 problem" } else { "${bad.len()} problems" }, words(mut v, 0xf2707a, 11.5, ui.FACE_MEDIUM))
+                v.text("n", if bad.len() == 1 { "1 problem" } else { "${bad.len()} problems" }, words(mut v, s.look.bad, 11.5, ui.FACE_MEDIUM))
             }
         }
         let (a, b) = d.code.selection()

@@ -1,0 +1,202 @@
+/// Tests for working with files in the tree.
+namespace vena.app
+
+test "one click looks at a file and the next look takes its tab" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.click_row("/work/plan.txt")
+        assert t.app.docs.len() == 1 && t.app.docs[0].glance
+        t.click_row("/work/zed.txt")
+        assert t.app.docs.len() == 1 && t.app.docs[0].name == "zed.txt"
+        t.event(.Focus { id: code_id() })
+        t.write("x")
+        assert !t.app.docs[0].glance
+        t.click_row("/work/plan.txt")
+        assert t.app.docs.len() == 2
+    }
+}
+
+test "a click opens and shuts a folder" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        let shut = t.app.tree.nodes.len()
+        t.click_row("/work/src")
+        assert t.app.tree.nodes.len() == shut + 2 && t.app.docs.is_empty()
+        t.click_row("/work/src")
+        assert t.app.tree.nodes.len() == shut
+    }
+}
+
+test "a new file goes in the picked folder, with the folders in its name, and opens" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.click_row("/work/src")
+        t.tell(.Do(.MakeFile))
+        assert t.scene.focused() == make_id()
+        t.write("ui/button.ts")
+        t.press(.Enter)
+        assert vena.there("/work/src/ui/button.ts") && t.doc().path == "/work/src/ui/button.ts"
+        assert t.scene.focused() == code_id() && t.app.files.picked == ["/work/src/ui/button.ts"]
+        // Taking it back takes the folder that was made for it too.
+        t.tell(.Do(.UndoFile))
+        assert t.app.trash == .Some((["/work/src/ui"], false))
+    }
+}
+
+test "a new folder can be made, and a name that is taken changes nothing" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.tell(.Do(.NewFolder))
+        t.write("assets")
+        t.press(.Enter)
+        assert t.app.is_dir("/work/assets")
+        t.app.pick_only("")
+        t.tell(.Do(.MakeFile))
+        t.write("plan.txt")
+        t.press(.Enter)
+        assert on_disk("/work/plan.txt")? == "red\nblue\nred\n" && t.app.docs.is_empty() && !t.app.note.is_empty()
+    }
+}
+
+test "Escape leaves a name that is being typed" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.tell(.Do(.MakeFile))
+        t.write("never.txt")
+        t.press(.Escape)
+        assert t.app.files.making is .None && !vena.there("/work/never.txt") && t.scene.focused() == rows_id()
+    }
+}
+
+test "a name can't lead out of the folder" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.tell(.Do(.MakeFile))
+        t.write("../../escaped.txt")
+        t.press(.Enter)
+        assert !vena.there("/escaped.txt") && !vena.there("/work/../../escaped.txt")
+    }
+}
+
+test "a renamed file keeps its open tab and its unsaved text" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.write("new ")
+        t.app.pick_only("/work/plan.txt")
+        t.tell(.Do(.Rename))
+        t.tell(.Make("idea.txt"))
+        t.press(.Enter)
+        assert !vena.there("/work/plan.txt") && t.doc().path == "/work/idea.txt" && t.doc().dirty()
+        t.tell(.Do(.Save))
+        assert on_disk("/work/idea.txt")? == "new red\nblue\nred\n"
+        t.tell(.Do(.UndoFile))
+        assert t.doc().path == "/work/plan.txt" && vena.there("/work/plan.txt") && !vena.there("/work/idea.txt")
+    }
+}
+
+test "dragging moves a file into a folder, and undo brings it back" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.drag("/work/zed.txt", "/work/docs")
+        assert on_disk("/work/docs/zed.txt")? == "last\n" && !vena.there("/work/zed.txt") && t.app.docs.is_empty()
+        t.tell(.Do(.UndoFile))
+        assert vena.there("/work/zed.txt") && !vena.there("/work/docs/zed.txt")
+    }
+}
+
+test "a folder can't be dropped into itself" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.app.put(["/work/src"], "/work/src", false)
+        t.app.put(["/work/src"], "/work/src/lib", false)
+        assert vena.there("/work/src/app.ts") && vena.there("/work/src/lib/deep.ts") && t.app.files.steps.is_empty()
+    }
+}
+
+test "copying a folder copies all of it, beside the one that is there" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.app.pick_only("/work/src")
+        t.tell(.Do(.CopyFile))
+        t.app.pick_only("/work/docs")
+        t.tell(.Do(.PasteFile))
+        t.tell(.Do(.PasteFile))
+        assert vena.there("/work/docs/src/lib/deep.ts") && vena.there("/work/src/lib/deep.ts")
+        t.app.pick_only("/work/zed.txt")
+        t.tell(.Do(.Duplicate))
+        assert on_disk("/work/zed copy.txt")? == "last\n"
+    }
+}
+
+test "the Trash takes the files, shuts their tabs, and gives them back" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.pick_only("/work/plan.txt")
+        t.tell(.Do(.Trash))
+        assert t.app.trash == .Some((["/work/plan.txt"], true))
+        std.sys.Fs.make_dir_all("/bin")?
+        std.sys.Fs.rename("/work/plan.txt", "/bin/plan.txt")?
+        t.app.binned([("/work/plan.txt", "/bin/plan.txt")], 1, true)
+        assert t.app.docs.is_empty() && t.app.tree.find("/work/plan.txt") is .None
+        t.tell(.Do(.UndoFile))
+        assert on_disk("/work/plan.txt")? == "red\nblue\nred\n" && t.app.tree.find("/work/plan.txt") is .Some(_)
+    }
+}
+
+test "a file with unsaved text keeps its tab when it goes to the Trash" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.write("x")
+        t.app.binned([("/work/plan.txt", "/bin/plan.txt")], 1, true)
+        assert t.app.docs.len() == 1 && t.doc().dirty()
+    }
+}
+
+test "the arrow keys walk the tree, and a letter jumps" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.event(.Focus { id: rows_id() })
+        t.press(.Down)
+        assert t.app.files.cursor == "/work/docs"
+        t.press(.Right)
+        t.press(.Right)
+        assert t.app.files.cursor == "/work/docs/guide.md"
+        t.press(.Left)
+        assert t.app.files.cursor == "/work/docs"
+        t.write("z")
+        assert t.app.files.cursor == "/work/zed.txt"
+        t.press(.Up, ui.Mods { shift: true })
+        assert t.app.files.picked.len() == 2
+    }
+}
+
+test "the filter finds a file in a shut folder, and Escape brings the tree back" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.event(.Focus { id: sift_id() })
+        t.write("deep")
+        assert t.app.row_count() == 1
+        t.click_row("/work/src/lib/deep.ts")
+        assert t.doc().name == "deep.ts"
+        t.tell(.Escape)
+        assert !t.app.sifting() && t.app.row_count() == t.app.tree.nodes.len()
+    }
+}
+
+test "a menu picks its row, takes the keyboard, and Escape shuts it" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        let last = t.app.row_count() - 1
+        t.tell(.TreeMenu { i: last, x: 150.0, y: 300.0 })
+        assert t.app.menu is .Some(_) && t.app.files.picked == ["/work/zed.txt"]
+        t.press(.Down)
+        t.press(.Enter)
+        assert t.app.menu is .None && t.doc().name == "zed.txt"
+        t.tell(.TreeMenu { i: last, x: 150.0, y: 300.0 })
+        t.press(.Escape)
+        assert t.app.menu is .None
+    }
+}

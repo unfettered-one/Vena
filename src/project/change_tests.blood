@@ -1,0 +1,18 @@
+namespace vena
+
+test "a copy gets a free name, and nothing is written over" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/a/b")?
+        std.sys.write_text("/p/a/b/x.ts", "x")?
+        std.sys.write_text("/p/x.ts", "old")?
+        assert free_name("/p", "x.ts") == "/p/x copy.ts" && free_name("/p", "new") == "/p/new"
+        assert !move_path("/p/a/b/x.ts", "/p/x.ts") && std.sys.Fs.read_text("/p/x.ts")? == "old"
+        assert copy_path("/p/a", "/p/c") && std.sys.Fs.read_text("/p/c/b/x.ts")? == "x"
+        assert !copy_path("/p/a", "/p/a/b/a")
+        assert free_name("/p", ".env") == "/p/.env"
+        std.sys.write_text("/p/.env", "")?
+        assert free_name("/p", ".env") == "/p/.env copy"
+        assert first_new("/p/q/r/s.ts") == "/p/q" && first_new("/p/z") == "/p/z"
+        assert under("/p/a/b", "/p/a") && !under("/p/ab", "/p/a")
+    }
+}

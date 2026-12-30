@@ -1,0 +1,139 @@
+/// The pointer and the keys in the folder tree.
+namespace vena.app
+
+/// How far the pointer moves before a press becomes a drag.
+priv const DRAG_FROM: f32 = 5.0
+
+pub fn App.tree_press(mut s: App, i: u64, clicks: u32, mods: ui.Mods, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let path = s.row_path(i) ?? ""
+    if s.files.making is .Some(_) { s.make(mut cmds) }
+    s.files.focused = true
+    if path.is_empty() { s.pick_only(""); return }
+    if mods.shift && !s.files.anchor.is_empty() { s.pick_range(path); return }
+    if if vena.MAC { mods.cmd } else { mods.ctrl } {
+        if s.files.picked.contains(path) { s.files.picked.retain({ p => p != path }) } else { s.files.picked.push(path.clone()) }
+        s.files.cursor = path.clone()
+        s.files.anchor = path
+        return
+    }
+    if !s.files.picked.contains(path) { s.pick_only(path) }
+    s.files.cursor = path
+    s.files.carry = .Some(Carry { paths: s.files.picked.clone(), row: i, clicks, x, y })
+}
+
+priv fn App.pick_range(mut s: App, to: str) {
+    let (.Some(a), .Some(b)) = (s.tree.find(s.files.anchor), s.tree.find(to)) else { return }
+    s.files.picked = []
+    for k in std.num.min(a, b)..std.num.max(a, b) + 1 { s.files.picked.push(s.tree.nodes[k].path.clone()) }
+    s.files.cursor = to.clone()
+}
+
+/// Moves what the pointer holds over a row.
+pub fn App.tree_drag(mut s: App, i: u64, x: f32, y: f32) {
+    let under = s.row_path(i) ?? ""
+    let into = s.near_dir(under)
+    let .Some(c) = std.mem.replace(mut s.files.carry, .None) else { return }
+    let carry = move c
+    if !carry.moved && std.f32.abs(x - carry.x) < DRAG_FROM && std.f32.abs(y - carry.y) < DRAG_FROM { s.files.carry = .Some(move carry); return }
+    carry.moved = !s.sifting()
+    carry.x = x
+    carry.y = y
+    carry.into = into
+    s.files.carry = .Some(move carry)
+}
+
+/// Lets go: a drag moves files, and a click opens one.
+pub fn App.tree_drop(mut s: App, copy: bool, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(c) = std.mem.replace(mut s.files.carry, .None) else { return }
+    if c.moved { s.put(c.paths, c.into, copy); return }
+    let path = s.row_path(c.row) ?? ""
+    s.pick_only(path)
+    if s.tree.find(path) is .Some(k) && s.tree.nodes[k].dir { if c.clicks == 1 || c.clicks % 2 == 0 { s.tree.toggle(k) }; return }
+    s.peek(path, c.clicks < 2)
+    if c.clicks > 1 { cmds.focus(code_id()) }
+}
+
+/// Shows a file. A file that is only looked at gives its tab to the next one.
+fn App.peek(mut s: App, path: str, only_look: bool) needs { std.sys.Fs } {
+    let was = s.docs.len()
+    let old: Option<u64> = .None
+    for i in 0..was { if s.docs[i].glance && s.docs[i].path != path && !s.docs[i].dirty() { old = .Some(i) } }
+    if !s.open_path(path) { return }
+    if s.docs.len() > was && only_look {
+        s.docs[s.at].glance = true
+        if old is .Some(i) {
+            let end = s.docs.len()
+            std.slice.swap(mut s.docs, i, end - 1)
+            s.docs.truncate(end - 1)
+            s.at = i
+        }
+    } else if !only_look { s.docs[s.at].glance = false }
+}
+
+fn tree_takes(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let cmd = if vena.MAC { mods.cmd } else { mods.ctrl }
+    match key {
+        .Up | .Down | .Left | .Right | .Enter | .Space | .Home | .End => !mods.shift || key is .Up || key is .Down
+        .Backspace => cmd || !vena.MAC
+        .Delete => true
+        .F { n } => n == 2
+        .Char { ch } => cmd && !mods.shift && (ch == 'c' || ch == 'x' || ch == 'v' || ch == 'z' || ch == 'd' || ch == 'a')
+        _ => false
+    }
+}
+
+pub fn App.tree_key(mut s: App, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let at = s.tree.find(s.files.cursor)
+    match key {
+        .Up => s.step_to(if at is .Some(i) { if i == 0 { 0 } else { i - 1 } } else { 0 }, mods.shift)
+        .Down => {
+            if mods.cmd { s.open_picked(mut cmds); return }
+            s.step_to(if at is .Some(i) { i + 1 } else { 0 }, mods.shift)
+        }
+        .Home => s.step_to(0, false)
+        .End => s.step_to(s.tree.nodes.len(), false)
+        .Right => if at is .Some(i) && s.tree.nodes[i].dir { if s.tree.nodes[i].open { s.step_to(i + 1, false) } else { s.tree.toggle(i) } }
+        .Left => if at is .Some(i) {
+            if s.tree.nodes[i].open { s.tree.toggle(i) }
+            else if s.tree.find(vena.dir(s.files.cursor)) is .Some(k) { s.step_to(k, false) }
+        }
+        .Space => if at is .Some(i) && !s.tree.nodes[i].dir { s.peek(s.files.cursor.clone(), true) }
+        .Enter => if vena.MAC { s.run(.Rename, mut cmds) } else { s.open_picked(mut cmds) }
+        .F { .. } => s.run(.Rename, mut cmds)
+        .Backspace | .Delete => s.run(.Trash, mut cmds)
+        .Char { ch } => match ch {
+            'c' => s.run(.CopyFile, mut cmds)
+            'x' => s.run(.CutFile, mut cmds)
+            'v' => s.run(.PasteFile, mut cmds)
+            'z' => s.run(.UndoFile, mut cmds)
+            'd' => s.run(.Duplicate, mut cmds)
+            _ => { s.files.picked = []; for n in s.tree.nodes { s.files.picked.push(n.path.clone()) } }
+        }
+        _ => {}
+    }
+}
+
+priv fn App.open_picked(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(i) = s.tree.find(s.files.cursor) else { return }
+    if s.tree.nodes[i].dir { s.tree.toggle(i); return }
+    s.peek(s.files.cursor.clone(), false)
+    cmds.focus(code_id())
+}
+
+priv fn App.step_to(mut s: App, i: u64, extend: bool) {
+    if s.tree.nodes.is_empty() { return }
+    let path = s.tree.nodes[std.num.min(i, s.tree.nodes.len() - 1)].path.clone()
+    if extend && !s.files.anchor.is_empty() { s.pick_range(path) } else { s.pick_only(path) }
+    s.bring(path)
+}
+
+/// Goes to the next name that starts with a letter.
+pub fn App.tree_letter(mut s: App, text: str) {
+    let n = s.tree.nodes.len()
+    let from_ = if s.tree.find(s.files.cursor) is .Some(i) { i + 1 } else { 0 }
+    let want = std.text.ascii_lower_str(text)
+    for k in 0..n {
+        let i = (from_ + k) % n
+        if std.text.ascii_lower_str(s.tree.nodes[i].name).starts_with(want) { s.step_to(i, false); return }
+    }
+}

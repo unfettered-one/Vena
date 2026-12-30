@@ -15,6 +15,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Do(c) => { s.list = .None; s.run(c, mut cmds) }
         .Act(a, p) => {
             if s.at >= s.docs.len() { return }
+            if a is .Press { .. } && s.files.making is .Some(_) { s.make(mut cmds) }
             if a is .Key { key: .Char { ch }, mods } && mods.cmd {
                 if ch == 'c' || ch == 'x' {
                     let c = s.docs[s.at].code
@@ -55,7 +56,12 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             s.want = .Some(.Define)
         }
         .Hint(i) => s.take_hint(i)
-        .Tab(i) => { s.show(i); cmds.focus(code_id()) }
+        .Tab(i) => {
+            // A second click keeps a tab that was only looked at.
+            if i == s.at && i < s.docs.len() { s.docs[i].glance = false }
+            s.show(i)
+            cmds.focus(code_id())
+        }
         .Close(i) => s.part(.Tab(i), mut cmds)
         .Answer(a) => s.answer(a, mut cmds)
         .Show(side) => {
@@ -64,18 +70,25 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             s.side_on = true
             if side is .Search { cmds.focus(seek_id()) }
         }
-        .Row(i) => {
-            if i >= s.tree.nodes.len() { return }
-            if s.tree.nodes[i].dir { s.tree.toggle(i) } else if s.open_path(s.tree.nodes[i].path.clone()) { cmds.focus(code_id()) }
-        }
-        .Slide(dy) => {
-            let lay = s.lay(s.win)
-            let rows = if s.side is .Files { s.tree.nodes.len() } else { s.search.hits.len() }
-            let most = std.num.max(rows.to_f32() * ROW_H - lay.rows_h, 0.0)
-            if s.side is .Files { s.slide = std.num.clamp(s.slide + dy, 0.0, most) } else { s.slid = std.num.clamp(s.slid + dy, 0.0, most) }
-        }
-        .Make(name) => if s.making is .Some((_, folder)) { s.making = .Some((move name, folder)) }
-        .Made => { s.make(); cmds.focus(code_id()) }
+        .TreeDown { i, clicks, mods, x, y } => { s.tree_press(i, clicks, mods, x, y, mut cmds) }
+        .TreeMove { i, x, y } => s.tree_drag(i, x, y)
+        .TreeUp { copy } => s.tree_drop(copy, mut cmds)
+        .TreeStop => s.files.carry = .None
+        .TreeMenu { i, x, y } => s.tree_menu(i, x, y)
+        .TreeFocus(on) => s.files.focused = on
+        .TreeKey(key, mods) => s.tree_key(key, mods, mut cmds)
+        .TreeLetter(t) => s.tree_letter(t)
+        .Over(i) => s.files.over = i
+        .Sift(t) => s.filter(t)
+        .Slide(dy) => s.scroll_side(dy)
+        .MenuMark(down) => s.menu_mark(down)
+        .MenuTake => if s.menu is .Some(m) && m.mark is .Some(i) && i < m.rows.len() && m.rows[i] is .Some(c) { s.menu = .None; s.run(c, mut cmds) }
+        .MenuPick(c) => { s.menu = .None; s.run(c, mut cmds) }
+        .Width(w) => { s.side_w = std.num.clamp(w, SIDE_LEAST, SIDE_MOST); s.pointer = .ResizeEW; s.keep = true }
+        .Point(p) => s.pointer = p
+        .Project(i) => if i < s.projects.len() { let path = s.projects[i].clone(); s.part(.Folder(path), mut cmds) }
+        .Make(name) => if std.mem.replace(mut s.files.making, .None) is .Some(m) { s.files.making = .Some(Making { text: move name, ..m }) }
+        .Made => s.make(mut cmds)
         .List(l) => s.raise(l, mut cmds)
         .Query(q) => {
             if s.list == .Some(.Files) && q == ">" { s.raise(.Commands, mut cmds); return }
@@ -91,10 +104,12 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Pick(i) => s.take(i, mut cmds)
         .Picked => s.take(s.mark, mut cmds)
         .Escape => {
-            if s.leave is .Some(_) { s.leave = .None }
+            if s.menu is .Some(_) { s.menu = .None; if s.files.focused { cmds.focus(rows_id()); return } }
+            else if s.leave is .Some(_) { s.leave = .None }
             else if s.list is .Some(_) { s.list = .None }
             else if s.hints is .Some(_) { s.hints = .None }
-            else if s.making is .Some(_) { s.making = .None }
+            else if s.files.making is .Some(_) { s.files.making = .None; cmds.focus(rows_id()); return }
+            else if s.sifting() { s.filter(""); cmds.focus(rows_id()); return }
             else if s.find.on { s.find.on = false }
             else { return }
             cmds.focus(code_id())
@@ -147,8 +162,9 @@ pub fn App.paste(mut s: App, text: str) {
 /// Gives the text and the terminals their size, and gets the colours of what shows ready.
 pub fn App.settle(mut s: App) {
     let lay = s.lay(s.win)
-    for t in mut s.terms { t.resize(lay.main_w, s.term_h - BAR_H, s.now) }
+    for t in mut s.terms { t.resize(lay.main_w, s.term_h - DOCK_BAR_H, s.now) }
     if s.at < s.docs.len() {
+        if s.docs[s.at].glance && s.docs[s.at].dirty() { s.docs[s.at].glance = false }
         let c = s.docs[s.at].code
         let end = ((c.top + lay.code_h) / vena.LINE_H).to_u64() + 2
         s.docs[s.at].code.warm(std.num.min(end, c.starts.len()))

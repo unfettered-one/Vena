@@ -1,0 +1,45 @@
+/// The parts of the system that only native code reaches.
+namespace vena
+
+pub extern service MacHost {
+    fn menus(list: [u8]) = "vena_mac_menus"
+    fn picked() -> i32 = "vena_mac_picked"
+    fn look() -> u32 = "vena_mac_look"
+    fn trash(path: [u8], mut out: [u8]) -> u64 = "vena_mac_trash"
+}
+
+/// Moves a file or folder to the Trash, and says where it is now so that it can come back.
+pub fn to_trash(path: str) -> Option<str> needs { MacHost, std.sys.Fs, std.sys.Env } {
+    if !MAC { return if std.os.target() is .Linux { trash_at(path, trash_home()) } else { .None } }
+    let out: Vec<u8> = std.Vec.filled(4096, 0u8)
+    let bytes = std.bytes.of_str(path)
+    let n = MacHost.trash(bytes, mut out)
+    if n == 0 { return .None }
+    let now: Option<str> = try std.text.from_utf8_slice(out[0..n])
+    now
+}
+
+priv fn trash_home() -> str needs { std.sys.Env } {
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    join(if data.is_empty() { join(std.sys.home_dir() ?? "", ".local/share") } else { data }, "Trash")
+}
+
+/// The Trash of Linux desktops: the file, and a note about where it was.
+priv fn trash_at(path: str, home: str) -> Option<str> needs { std.sys.Fs } {
+    let moved = try {
+        std.sys.Fs.make_dir_all(join(home, "files"))?
+        std.sys.Fs.make_dir_all(join(home, "info"))?
+        let to = free_name(join(home, "files"), base(path))
+        let note = join(join(home, "info"), "${base(to)}.trashinfo")
+        let was = ""
+        for part in path.split("/") {
+            if part.is_empty() { continue }
+            was.push("/")
+            std.url.encode_component(mut was, part)
+        }
+        std.sys.write_text(note, "[Trash Info]\nPath=$was\n")?
+        std.sys.Fs.rename(path, to)?
+        to
+    }
+    if moved is .Ok(to) { .Some(to.clone()) } else { .None }
+}
