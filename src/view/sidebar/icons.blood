@@ -52,11 +52,14 @@ priv fn face_of(name: str) -> (Face, u32) {
     }
 }
 
-fn icon(mut v: ui.View<Msg>, l: Look, name: str) {
+fn icon_on(mut v: ui.View<Msg>, l: Look, name: str, lit: bool) {
     let (face, hue) = face_of(name)
-    let ink = if l.dark { ui.Color.mix_srgb(rgb(hue), rgb(0xffffff), 0.12) } else { ui.Color.mix_srgb(rgb(hue), rgb(0x000000), 0.12) }
+    let ink = if lit { ui.Color.from_rgb(0xffffff, 1.0) }
+        else if l.dark { ui.Color.mix_srgb(rgb(hue), rgb(0xffffff), 0.12) } else { ui.Color.mix_srgb(rgb(hue), rgb(0x000000), 0.12) }
     match face {
         .Symbol(s) => v.system_symbol("icon", s, 17.0, 12.0, 1u8, .Color { color: ink })
         .Letters(t) => v.text_box("icon", t, .Fixed(17.0), .Fixed(13.0), v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(10.0, ui.FACE_BOLD, .Center), skip_text_measure: true }))
     }
 }
+
+fn icon(mut v: ui.View<Msg>, l: Look, name: str) { icon_on(mut v, l, name, false) }

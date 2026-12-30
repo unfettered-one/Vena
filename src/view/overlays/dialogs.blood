@@ -1,6 +1,12 @@
 /// The boxes over the window.
 namespace vena.app
 
+priv const PALETTE_W: f32 = 640.0
+priv const PALETTE_H: f32 = 46.0
+priv const PALETTE_ROW_H: f32 = 34.0
+priv const PALETTE_SHOWN: u64 = 10
+priv const PALETTE_INK: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+
 /// A box over the window.
 priv fn sheet(mut v: ui.View<Msg>, l: Look, w: f32) -> ui.Box {
     let st = v.style(ui.Style {
@@ -14,36 +20,117 @@ priv fn over(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.35)), pad: ui.Insets { left: 0.0, top: 70.0, right: 0.0, bottom: 0.0 } })
 }
 
+/// The symbol beside a command's name in the palette.
+priv fn command_symbol(c: Command) -> str {
+    match c {
+        .OpenFolder => "folder", .OpenFile => "doc", .NewFile => "doc.badge.plus", .MakeFile => "doc.badge.plus"
+        .NewFolder => "folder.badge.plus", .Save => "arrow.down.doc", .SaveAs => "arrow.down.doc", .SaveAll => "square.stack"
+        .CloseTab => "xmark.square", .CloseFolder => "folder", .Undo => "arrow.uturn.backward", .Redo => "arrow.uturn.forward"
+        .Find => "magnifyingglass", .Search => "magnifyingglass", .GoFile => "arrow.right", .GoLine => "number"
+        .Palette => "command", .Comment => "text.bubble", .NextTab | .LastTab => "arrow.left.arrow.right", .Define => "arrow.triangle.branch"
+        .Describe => "info.circle", .NextProblem | .ShowProblems => "exclamationmark.triangle", .ToggleSide => "sidebar.left"
+        .ShowFiles => "folder", .ToggleTerm => "rectangle.bottomthird.inset.filled", .NewTerm => "terminal", .Quit => "power"
+        .Open => "doc", .Rename => "pencil", .Duplicate | .CopyFile => "doc.on.doc", .CutFile => "scissors"
+        .PasteFile | .CopyPath | .CopyShort => "doc.on.clipboard", .TermHere => "terminal", .Reveal => "magnifyingglass"
+        .Trash => "trash", .UndoFile => "arrow.uturn.backward", .CollapseAll => "arrow.down.right.and.arrow.up.left"
+    }
+}
+
+priv fn palette_count(mut v: ui.View<Msg>, l: Look, n: u64, at: u64) {
+    let font = ui.Font { tabular_digits: true, ..ui.Font.sized(11.0, ui.FACE_REGULAR) }
+    let st = v.style(ui.Style { color: .Some(l.quiet), font })
+    v.text("n", "${at + 1} of $n", st)
+}
+
+priv fn palette_empty(mut v: ui.View<Msg>, l: Look, reading: bool) {
+    v.col("empty", ui.Box { h: .Fixed(64.0), gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("s", if reading { "doc.text.magnifyingglass" } else { "magnifyingglass" }, 20.0, 15.0, 1u8, .Color { color: l.quiet })
+        v.text("t", if reading { "Reading the folder…" } else { "Nothing found" }, words(mut v, l.quiet, 12.5, ui.FACE_REGULAR))
+    }
+}
+
+priv fn palette_row(s: App, mut v: ui.View<Msg>, list: List, i: u64, names: [u64]) {
+    let l = s.look
+    let on = i == s.mark
+    let ink = if on { PALETTE_INK } else { l.ink }
+    let quiet = if on { ui.Color.with_alpha(PALETTE_INK, 0.78) } else { l.quiet }
+    let look = v.style(ui.Style {
+        bg: .Some(if on { l.accent } else { ui.Color.clear() })
+        hover_bg: .Some(if on { l.accent } else { l.lit })
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row_ix(i, ui.Box { h: .Fixed(PALETTE_ROW_H), gap: 10.0, align: .Center, style: look }) { mut v =>
+        v.on_click(.Pick(i))
+        if list is .Files {
+            let path = s.found[i]
+            let base = vena.base(path)
+            icon_on(mut v, l, base, on)
+            v.text_box("name", base, .Fill, .Fixed(17.0), words(mut v, ink, 13.0, ui.FACE_REGULAR))
+            let folder = vena.dir(path)
+            if !folder.is_empty() && folder != "." {
+                let where = v.style(ui.Style { color: .Some(quiet), font: ui.Font { align: .Right, ..ui.Font.sized(11.5, ui.FACE_REGULAR) } })
+                v.text_box("dir", folder, .Fixed(220.0), .Fixed(17.0), where)
+            }
+        } else {
+            let (c, name, keys) = COMMANDS[names[i]]
+            v.system_symbol("icon", command_symbol(c), 17.0, 12.0, 1u8, .Color { color: quiet })
+            v.text_box("name", name, .Fill, .Fixed(17.0), words(mut v, ink, 13.0, ui.FACE_REGULAR))
+            if !keys.is_empty() { v.text("keys", keys_text(keys), words(mut v, quiet, 11.5, ui.FACE_REGULAR)) }
+        }
+    }
+}
+
 priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
+    let l = s.look
     let look = over(mut v)
     v.col("list", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
         v.on_click(.Escape)
         shortcuts(s, mut v)
-        let hint = match list { .Files => "Go to file. Type > for commands or : for a line.", .Commands => "Run a command", .Line => "Line, or line:column" }
-        let wide = std.num.min(w - 40.0, 620.0)
-        let box = sheet(mut v, s.look, wide)
-        let spec = field_look(mut v, s.look, s.query.is_empty())
-        v.field("query", hint, s.query, ui.FieldSpec { w: .Fixed(wide), h: .Fixed(34.0), ..spec }, { move t => Msg.Query(move t) })
-        if list is .Line { return }
-        v.col("sheet", box) { mut v =>
-            let n = s.choices()
-            if n == 0 { v.text("none", if list is .Files && !s.index.done { "Reading the folder..." } else { "Nothing found" }, words(mut v, s.look.quiet, 12.5, ui.FACE_REGULAR)) }
-            let names = s.commands()
-            let first = std.num.min(std.num.max(s.mark, 6) - 6, std.num.max(n, 12) - 12)
-            for i in first..std.num.min(first + 12, n) {
-                let on = i == s.mark
-                v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(if on { s.look.picked } else { ui.Color.clear() }), hover_bg: .Some(s.look.lit), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
-                    v.on_click(.Pick(i))
-                    if list is .Files {
-                        v.text("name", vena.base(s.found[i]), words(mut v, s.look.ink, 13.0, ui.FACE_REGULAR))
-                        v.text_box("dir", vena.dir(s.found[i]), .Fill, .Fixed(16.0), words(mut v, s.look.quiet, 11.5, ui.FACE_REGULAR))
-                    } else {
-                        let (_, name, keys) = COMMANDS[names[i]]
-                        v.text("name", name, words(mut v, s.look.ink, 13.0, ui.FACE_REGULAR))
-                        v.space()
-                        v.text("keys", keys_text(keys), words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR))
-                    }
+        let hint = match list { .Files => "Go to file", .Commands => "Run a command", .Line => "Go to line" }
+        let symbol = match list { .Files => "magnifyingglass", .Commands => "command", .Line => "number" }
+        let wide = std.num.min(w - 40.0, PALETTE_W)
+        let card = v.style(ui.Style {
+            overlay: true, blocks_input: false, frost: 1.0
+            bg: .Some(ui.Color.with_alpha(l.raised, if vena.MAC { 0.86 } else { 1.0 }))
+            border: .Some(l.edge), border_w: 1.0, radius: 12.0
+            shadow_blur: 38.0, shadow_dy: 14.0, shadow_alpha: 0.42, clip_children: true
+        })
+        v.col("card", ui.Box { w: .Fixed(wide), h: .Hug, gap: 0.0, style: card }) { mut v =>
+            let edge = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
+            v.row("search", ui.Box { h: .Fixed(PALETTE_H), gap: 9.0, align: .Center, style: edge }) { mut v =>
+                v.system_symbol("lead", symbol, 18.0, 13.5, 1u8, .Color { color: l.quiet })
+                let fs = v.style(ui.Style {
+                    font: ui.Font.sized(14.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear())
+                    color: .Some(if s.query.is_empty() { l.quiet } else { l.ink }), caret_ink: .Some(l.accent)
+                    pad: ui.Insets.xy(0.0, 0.0)
+                })
+                v.field("query", hint, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PALETTE_H - 2.0), style: fs }, { move t => Msg.Query(move t) })
+            }
+            if list is .Line {
+                v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+                v.row("tip", ui.Box { h: .Fixed(34.0), align: .Center, style: edge }) { mut v =>
+                    v.text("tip", "Type a line number, or line:column", words(mut v, l.quiet, 11.5, ui.FACE_REGULAR))
                 }
+                return
+            }
+            v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+            let n = s.choices()
+            let names = s.commands()
+            let pad = v.style(ui.Style { pad: ui.Insets.all(6.0) })
+            v.col("results", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: pad }) { mut v =>
+                if n == 0 {
+                    palette_empty(mut v, l, list is .Files && !s.index.done)
+                    return
+                }
+                let first = if n <= PALETTE_SHOWN { 0 } else { std.num.min(std.num.max(s.mark, 5) - 5, n - PALETTE_SHOWN) }
+                for i in first..std.num.min(first + PALETTE_SHOWN, n) { palette_row(s, mut v, list, i, names) }
+            }
+            v.rect("footline", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+            v.row("foot", ui.Box { h: .Fixed(30.0), align: .Center, style: edge }) { mut v =>
+                v.text("hint", "↑↓ Move    ↵ Open    esc Close", words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
+                v.space()
+                if n > 0 { palette_count(mut v, l, n, s.mark) }
             }
         }
     }

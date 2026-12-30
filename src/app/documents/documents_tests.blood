@@ -97,6 +97,20 @@ test "a file opens by part of its name" {
     }
 }
 
+test "the palette keeps its input inside one card" {
+    provide { std.sys.MemFs } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p')
+        let card = ui.key("root").child("list").child("card")
+        let .Some(c) = t.scene.rect_of(card) else { assert false; return }
+        let .Some(q) = t.scene.rect_of(query_id()) else { assert false; return }
+        assert q.x > c.x && q.x + q.w <= c.x + c.w && q.y > c.y && q.y + q.h <= c.y + c.h
+        assert c.w <= PALETTE_W
+        assert c.x >= 0.0 && c.x + c.w <= t.app.win.w
+    }
+}
+
 test "a search of the folder opens the line it found" {
     provide { std.sys.MemFs } {
         let t = Stage.open()?

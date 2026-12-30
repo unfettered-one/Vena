@@ -62,4 +62,4 @@ fn rows_id() -> ui.Id { side_id().child("rows") }
 
 fn make_id() -> ui.Id { rows_id().child("list").child("make").child("name") }
 
-fn query_id() -> ui.Id { ui.key("root").child("list").child("query") }
+fn query_id() -> ui.Id { ui.key("root").child("list").child("card").child("search").child("query") }
