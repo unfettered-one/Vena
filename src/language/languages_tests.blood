@@ -64,17 +64,13 @@ test "the editor highlights every language ID from the table" {
     assert highlighted == LANGUAGES.len()
 }
 
-test "server commands have executables and keep preference order" {
+test "only Blood has a language server command" {
     for lang in LANGUAGES {
-        for command in servers_for(lang.id) {
-            assert !command.is_empty() && !command[0].is_empty()
-        }
+        let command = server_of(lang.id)
+        if lang.id == "blood" { assert command == ["blood", "lsp", "--stdio"] }
+        else { assert command.is_empty() }
     }
-    assert servers_for("python") == [["pyright-langserver", "--stdio"], ["basedpyright-langserver", "--stdio"], ["pylsp"]]
-    assert servers_for("typescriptreact") == [["typescript-language-server", "--stdio"], ["vtsls", "--stdio"]]
-    assert servers_for("javascriptreact") == servers_for("typescriptreact")
-    assert servers_for("ruby") == [["ruby-lsp"], ["solargraph", "stdio"]]
-    assert servers_for("unknown").is_empty()
+    assert server_of("unknown").is_empty()
     assert comment_of("lua") == "--"
     assert comment_of("json") == ""
     assert comment_of("unknown") == ""
@@ -87,8 +83,7 @@ test "project roots use the nearest real-case marker within the folder" {
         std.sys.write_text("/p/Cargo.toml", "")?
         std.sys.write_text("/p/work/member/Cargo.toml", "")?
         std.sys.write_text("/p/work/other/cargo.toml", "")?
-        let .Some(rust) = language("rust") else { std.r#test.fail_msg("missing Rust metadata"); return }
-        let roots = LANGUAGES[rust].roots
+        let roots = ["Cargo.toml"]
         assert project_root("/p/work/member/src/lib.rs", "/p/work", roots) == "/p/work/member"
         assert project_root("/p/work/member/src/lib.rs", "/p/work/member/src/", roots) == "/p/work/member/src/"
         assert project_root("/p/work/other/src/lib.rs", "/p/work/", roots) == "/p/work/"

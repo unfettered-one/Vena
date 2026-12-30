@@ -6,7 +6,8 @@ priv fn offer(label: str) -> vena.Item { vena.Item { label: label.clone(), detai
 test "typing narrows what is offered, and Return takes it" {
     provide { std.sys.MemFs } {
         let t = Stage.open()?
-        t.edit("/work/src/app.ts")
+        std.sys.write_text("/work/src/app.blood", "const a = 1\nconst b = a\n")?
+        t.edit("/work/src/app.blood")
         t.write("s")
         assert t.app.want == .Some(.Items)
         t.app.wait_items = 3
@@ -21,7 +22,8 @@ test "typing narrows what is offered, and Return takes it" {
 test "an answer to an old question is left out" {
     provide { std.sys.MemFs } {
         let t = Stage.open()?
-        t.edit("/work/src/app.ts")
+        std.sys.write_text("/work/src/app.blood", "const a = 1\nconst b = a\n")?
+        t.edit("/work/src/app.blood")
         t.write("s")
         t.app.wait_items = 9
         t.app.hear(.Items { id: 8, list: [offer("sort")] })

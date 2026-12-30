@@ -1,6 +1,0 @@
-Package {
-    name: "vena_fake_server"
-    toolchain: "0.0.28"
-    src: "src"
-    entry: "vena_fake_server.main"
-}

@@ -73,14 +73,8 @@ priv enum LspMessage {
 }
 
 pub fn server_for(lang: str) -> Option<Vec<str>> {
-    let id = lsp_language_id(lang, "")
-    match id {
-        "blood" | "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "python" | "rust" | "go"
-        | "c" | "cpp" | "objective-c" | "objective-cpp" => {},
-        _ => return .None,
-    }
-    let .Some(i) = language(id) else { return .None }
-    LANGUAGES[i].servers.get_cloned(0)
+    let words = server_of(lang)
+    if words.is_empty() { .None } else { .Some(words) }
 }
 
 pub fn Lsp.start(words: [str], folder: str) -> Lsp needs { std.sys.Process } fails { std.sys.IoError } {
@@ -162,7 +156,7 @@ pub fn Lsp.opened(mut l: Lsp, path: str, lang: str, text: str) {
     let key = lsp_key(l.folder, path)
     if l.docs.contains(key) { return }
     let version = lsp_next(mut l)
-    let doc = lsp_doc(path, lsp_language_id(lang, path), text, version)
+    let doc = lsp_doc(path, lang, text, version)
     if l.phase is .Running(_) { l.queue.push_back(.Notice(lsp_open(key, doc))) }
     l.docs.insert(move key, move doc)
 }
@@ -258,22 +252,6 @@ priv fn lsp_options(caps: std.json.Cursor) -> LspOptions {
     }
     let save_text = try { setting.field("save")?.bool_or("includeText", false)? } catch { std.json.Bad { .. } => false }
     LspOptions { utf8, sync, save_text }
-}
-
-priv fn lsp_language_id(lang: str, path: str) -> str {
-    if path.ends_with(".tsx") { return "typescriptreact" }
-    if path.ends_with(".jsx") { return "javascriptreact" }
-    match lang {
-        "tsx" => "typescriptreact",
-        "jsx" => "javascriptreact",
-        "ts" => "typescript",
-        "js" => "javascript",
-        "h" => "c",
-        "cc" | "hpp" => "cpp",
-        "m" => "objective-c",
-        "mm" => "objective-cpp",
-        _ => lang.clone(),
-    }
 }
 
 priv fn lsp_key(folder: str, path: str) -> str {

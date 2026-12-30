@@ -2,7 +2,7 @@
 
 Vena is a native code editor in development for macOS, Windows, and Linux. It aims to make the everyday VS Code workflow faster, lighter, and easier to use, including on small remote servers.
 
-It opens folders and files, highlights code, searches, shows git changes, runs terminals, and shows problems and definitions from language servers. Extensions and remote projects are not there yet. Vena has only been run on macOS with Apple silicon so far.
+It opens folders and files, highlights code, searches, shows git changes, runs terminals, and shows problems and definitions from the Blood language server. Extensions and remote projects are not there yet. Vena has only been run on macOS with Apple silicon so far.
 
 ## Run it
 
@@ -19,7 +19,7 @@ To open a folder directly, run `build/Vena.app/Contents/MacOS/Vena FOLDER`.
 
 Press ⌘P to go to a file and ⇧⌘P to see every command with its keys.
 
-Vena starts a language server when one is installed: `blood`, `rust-analyzer`, `clangd`, `pyright-langserver`, or `typescript-language-server`.
+Vena starts the Blood language server with `blood lsp --stdio`.
 
 ## Check that everything works
 
