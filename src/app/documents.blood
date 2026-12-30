@@ -1,0 +1,228 @@
+/// Opens, saves and closes files, and asks about unsaved ones.
+namespace vena.app
+
+pub fn App.say(mut s: App, text: str) {
+    s.note = text.clone()
+    s.note_left = 6
+}
+
+pub fn App.unsaved(s: App) -> u64 {
+    let n: u64 = 0
+    for d in s.docs { if d.dirty() { n += 1 } }
+    n
+}
+
+pub fn App.open_folder(mut s: App, folder: str) needs { std.sys.Fs } {
+    s.folder = folder.clone()
+    s.tree = vena.Tree.of(folder)
+    s.index = vena.Index.of(folder)
+    s.search = vena.Search {}
+    s.slide = 0.0
+    s.side_on = true
+    s.recent = []
+    s.keep = true
+    s.git_old = true
+    s.branch = ""
+    s.marks = Map.new()
+}
+
+/// Shows a file, and says whether it could be read.
+pub fn App.open_path(mut s: App, path: str) -> bool needs { std.sys.Fs } {
+    for i in 0..s.docs.len() {
+        if s.docs[i].path == path { s.show(i); return true }
+    }
+    match vena.load(path) {
+        .Err(why) => {
+            let what = match why {
+                .Missing => "isn't there any more"
+                .TooBig => "is over 64 MB"
+                .Binary => "isn't UTF-8 text"
+                .Denied => "can't be read: permission denied"
+                .Failed => "couldn't be read"
+            }
+            s.say("${vena.base(path)} $what")
+            false
+        }
+        .Ok(f) => {
+            let code = vena.Code.of(f.text, vena.lang_of(path))
+            // An untouched empty tab gives way to the first real file.
+            if s.docs.len() == 1 && s.docs[0].path.is_empty() && !s.docs[0].dirty() && s.docs[0].code.text.is_empty() { s.docs.clear() }
+            let saved = code.version
+            s.docs.push(Doc {
+                path: path.clone(), name: vena.base(path), code: move code, saved, ends: f.ends, bom: f.bom, stamp: .Some(f.stamp)
+            })
+            s.show(s.docs.len() - 1)
+            if !s.folder.is_empty() { let _ = s.tree.reveal(path) }
+            true
+        }
+    }
+}
+
+fn App.show(mut s: App, i: u64) {
+    if i >= s.docs.len() { return }
+    if s.at != i { s.hints = .None }
+    s.at = i
+    s.keep = true
+    let path = s.docs[i].path.clone()
+    if path.is_empty() || s.folder.is_empty() { return }
+    let short = vena.inside(s.folder, path)
+    let rest: Vec<str> = [short.clone()]
+    for r in s.recent { if r != short && rest.len() < 30 { rest.push(r.clone()) } }
+    s.recent = move rest
+}
+
+fn App.blank(mut s: App) {
+    s.untitled += 1
+    let code = vena.Code.of("", "")
+    let saved = code.version
+    s.docs.push(Doc { name: "Untitled ${s.untitled}", code: move code, saved })
+    s.show(s.docs.len() - 1)
+}
+
+/// Writes a file, and says whether nothing is left to save in it.
+pub fn App.save(mut s: App, i: u64) -> bool needs { std.sys.Fs } {
+    if i >= s.docs.len() { return true }
+    if s.docs[i].path.is_empty() {
+        s.show(i)
+        s.ask = .Some(.SaveAs)
+        return false
+    }
+    let path = s.docs[i].path.clone()
+    let known: Option<vena.Stamp> = if s.sure == path { .None } else { s.docs[i].stamp }
+    s.sure = ""
+    match vena.save(path, s.docs[i].code.text, s.docs[i].ends, s.docs[i].bom, known) {
+        .Ok(stamp) => {
+            s.docs[i].stamp = .Some(stamp)
+            s.docs[i].saved = s.docs[i].code.version
+            s.docs[i].changed = false
+            s.git_old = true
+            true
+        }
+        .Err(why) => {
+            match why {
+                .Changed => {
+                    s.docs[i].changed = true
+                    s.sure = path.clone()
+                    s.show(i)
+                    s.say("${s.docs[i].name} changed on disk. Save again to write over it.")
+                }
+                .Denied => s.say("${s.docs[i].name} wasn't saved: permission denied")
+                .Failed => s.say("${s.docs[i].name} wasn't saved")
+            }
+            false
+        }
+    }
+}
+
+/// Gives a tab a new path, which the dialog has already asked about.
+pub fn App.save_as(mut s: App, path: str) needs { std.sys.Fs } {
+    if s.at >= s.docs.len() { return }
+    for i in 0..s.docs.len() {
+        if i != s.at && s.docs[i].path == path { s.say("${vena.base(path)} is open in another tab"); return }
+    }
+    let was = (s.docs[s.at].path.clone(), s.docs[s.at].name.clone(), s.docs[s.at].stamp)
+    s.docs[s.at].path = path.clone()
+    s.docs[s.at].name = vena.base(path)
+    s.docs[s.at].stamp = .None
+    if !s.save(s.at) {
+        s.docs[s.at].path = was.0.clone()
+        s.docs[s.at].name = was.1.clone()
+        s.docs[s.at].stamp = was.2
+        s.leave = .None
+        return
+    }
+    s.docs[s.at].code.lang = vena.lang_of(path)
+    let _ = s.tree.refresh()
+    s.keep = true
+}
+
+/// Goes on with what waited for the unsaved files.
+fn App.go_on(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(leave) = std.mem.replace(mut s.leave, .None) else { return }
+    match move leave {
+        .Tab(i) => {
+            if i >= s.docs.len() { return }
+            let _ = s.docs.remove(i) catch { NotFound { .. } => return }
+            if s.at > i || s.at >= s.docs.len() { s.at = if s.at == 0 { 0 } else { s.at - 1 } }
+            s.find.of = .None
+            s.keep = true
+        }
+        .Folder(path) => {
+            s.docs.clear()
+            s.at = 0
+            s.open_folder(path)
+        }
+        .App => { s.keep = true; cmds.quit() }
+    }
+    if !s.docs.is_empty() { cmds.focus(code_id()) }
+}
+
+fn App.part(mut s: App, move leave: Leave, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let asks = match leave { .Tab(i) => i < s.docs.len() && s.docs[i].dirty(), _ => s.unsaved() > 0 }
+    s.leave = .Some(move leave)
+    if !asks { s.go_on(mut cmds) }
+}
+
+fn App.answer(mut s: App, a: Answer, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match a {
+        .Stay => { s.leave = .None; cmds.focus(code_id()) }
+        .Drop => s.go_on(mut cmds)
+        .Save => {
+            if s.leave is .Some(.Tab(i)) {
+                if s.save(i) { s.go_on(mut cmds) } else if s.ask is .None { s.leave = .None }
+                return
+            }
+            for i in 0..s.docs.len() {
+                if s.docs[i].dirty() && !s.save(i) {
+                    if s.ask is .None { s.leave = .None }
+                    return
+                }
+            }
+            s.go_on(mut cmds)
+        }
+    }
+}
+
+/// What the dialog for a file or a folder gave.
+pub fn App.chosen(mut s: App, ask: vena.Ask, path: Option<str>, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(chosen) = path else { s.leave = .None; return }
+    match ask {
+        .Folder => s.part(.Folder(chosen.clone()), mut cmds)
+        .File => { if s.open_path(chosen) { cmds.focus(code_id()) } }
+        .SaveAs => {
+            s.save_as(chosen)
+            if s.leave is .Some(_) { s.answer(.Save, mut cmds) } else { cmds.focus(code_id()) }
+        }
+    }
+}
+
+/// Looks at what other programs did to the open files.
+fn App.beat(mut s: App) needs { std.sys.Fs } {
+    if s.note_left > 0 { s.note_left -= 1; if s.note_left == 0 { s.note = "" } }
+    for i in 0..s.docs.len() {
+        let .Some(known) = s.docs[i].stamp else { continue }
+        let now = vena.stamp(s.docs[i].path)
+        if now == .Some(known) { s.docs[i].changed = false; continue }
+        if s.docs[i].dirty() || now is .None { s.docs[i].changed = true; continue }
+        let .Ok(f) = vena.load(s.docs[i].path) else { s.docs[i].changed = true; continue }
+        let (caret, top, focused) = (s.docs[i].code.caret, s.docs[i].code.top, s.docs[i].code.focused)
+        let code = vena.Code.of(f.text, s.docs[i].code.lang)
+        let at = std.text.floor_char_boundary(code.text, std.num.min(caret, code.text.len()))
+        code.caret = at
+        code.anchor = at
+        code.top = top
+        code.focused = focused
+        code.revision = s.docs[i].code.revision + 1
+        s.git_old = true
+        s.docs[i].saved = code.version
+        s.docs[i].code = move code
+        s.docs[i].ends = f.ends
+        s.docs[i].bom = f.bom
+        s.docs[i].stamp = .Some(f.stamp)
+        s.docs[i].changed = false
+    }
+    if !s.folder.is_empty() && s.tree.refresh() {
+        s.git_old = true
+        if s.index.done { s.index = vena.Index.of(s.folder) }
+    }
+}

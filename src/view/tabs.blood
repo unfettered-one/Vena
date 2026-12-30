@@ -1,0 +1,32 @@
+/// The row of open files.
+namespace vena.app
+
+priv fn tabs(s: App, mut v: ui.View<Msg>, lay: Lay) {
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true, pad: ui.Insets { left: if s.side_on { 0.0 } else { LIGHTS_W }, top: 0.0, right: 8.0, bottom: 0.0 } })
+    v.row("tabs", ui.Box { h: .Fixed(BAR_H), gap: 1.0, align: .Center, style: st }) { mut v =>
+        let room = lay.main_w - 80.0 - (if s.side_on { 0.0 } else { LIGHTS_W })
+        let n = s.docs.len()
+        let w = std.num.clamp(room / std.num.max(n, 1).to_f32(), 90.0, 190.0)
+        // When not all tabs fit, the ones around the open one show.
+        let fit = std.num.max((room / (w + 1.0)).to_u64(), 1)
+        let first = if n <= fit { 0 } else { std.num.min(std.num.max(s.at, fit / 2) - fit / 2, n - fit) }
+        for i in first..std.num.min(first + fit, n) {
+            let d = s.docs[i]
+            let on = i == s.at
+            let look = v.style(ui.Style {
+                bg: .Some(rgb(if on { BACK } else { PANEL })), hover_bg: .Some(rgb(if on { BACK } else { EDGE }))
+                pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 }
+            })
+            v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fill, gap: 4.0, align: .Center, style: look }) { mut v =>
+                v.on_click(.Tab(i))
+                v.text_box("name", d.name, .Fill, .Fixed(17.0), words(mut v, if d.changed { 0xf0b985 } else if on { INK } else { QUIET }, 12.5, ui.FACE_REGULAR))
+                if d.dirty() { v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(rgb(RED)), radius: 3.5 }) }) }
+                let shut = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(rgb(QUIET)), hover_bg: .Some(rgb(LIT)), radius: 4.0, font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), pad: ui.Insets.xy(0.0, 1.0) })
+                v.button_box("close", "×", .Fixed(20.0), .Fixed(20.0), shut, .Close(i))
+            }
+        }
+        v.space()
+        mark(mut v, "side", "Show or hide the sidebar", "sidebar.left", s.side_on, .Do(.ToggleSide))
+        mark(mut v, "term", "Show or hide the terminal", "terminal", s.term_on, .Do(.ToggleTerm))
+    }
+}

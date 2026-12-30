@@ -1,0 +1,98 @@
+namespace vena
+
+pub struct Node { path: str, name: str, depth: u64, dir: bool, open: bool }
+pub struct Tree { root: str = "", nodes: Vec<Node> = [] }
+
+pub fn Tree.of(root: str) -> Tree needs { std.sys.Fs } {
+    Tree { root: root.clone(), nodes: tree_children(root, 0) }
+}
+
+pub fn Tree.toggle(mut t: Tree, i: u64) needs { std.sys.Fs } {
+    let .Some(node) = t.nodes.get_view(i) else { return }
+    if !node.dir { return }
+    let depth = node.depth
+    let first = i + 1
+    if node.open {
+        let end = first
+        while end < t.nodes.len() && t.nodes[end].depth > depth { end += 1 }
+        t.nodes[i].open = false
+        let len = t.nodes.len()
+        std.slice.rotate(mut t.nodes, first, end, len)
+        t.nodes.truncate(len - (end - first))
+    } else {
+        let children = tree_children(node.path, depth + 1)
+        let len = t.nodes.len()
+        t.nodes[i].open = true
+        t.nodes.append_move(move children)
+        let end = t.nodes.len()
+        std.slice.rotate(mut t.nodes, first, len, end)
+    }
+}
+
+pub fn Tree.refresh(mut t: Tree) -> bool needs { std.sys.Fs } {
+    let opened = Set.new<str>()
+    for node in t.nodes {
+        if node.open && node.dir { let _ = opened.insert(node.path.clone()) }
+    }
+    let pending = tree_children(t.root, 0)
+    pending.reverse()
+    let nodes: Vec<Node> = []
+    while pending.try_pop() is .Some(node) {
+        if node.dir && opened.contains(node.path) {
+            node.open = true
+            let children = tree_children(node.path, node.depth + 1)
+            children.reverse()
+            pending.append_move(move children)
+        }
+        nodes.push(move node)
+    }
+    if tree_same(t.nodes, nodes) { return false }
+    t.nodes = nodes
+    true
+}
+
+pub fn Tree.reveal(mut t: Tree, path: str) -> Option<u64> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let target = std.path.trim_dir_in(flavor, path)
+    let i: u64 = 0
+    while i < t.nodes.len() {
+        let node = t.nodes[i]
+        if node.path == target { return .Some(i) }
+        if node.dir && !node.open && std.path.is_under_in(flavor, target, node.path) { t.toggle(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn tree_children(path: str, depth: u64) -> Vec<Node> needs { std.sys.Fs } {
+    if path.is_empty() { return [] }
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
+    let entries = listed ?? []
+    let nodes: Vec<Node> = []
+    let flavor = std.path.host_flavor()
+    for e in move entries {
+        if e.name == ".git" || e.name == ".DS_Store" { continue }
+        let child = std.path.join_in(flavor, path, e.name)
+        let dir = e.kind == .Dir || (e.kind == .Symlink && tree_link_is_dir(child))
+        nodes.push(Node { path: child, name: e.name, depth, dir, open: false })
+    }
+    nodes.sort_by_key({ n => (if n.dir { 0u8 } else { 1u8 }, std.text.ascii_lower_str(n.name), n.name.clone()) })
+    nodes
+}
+
+priv fn tree_link_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let target: Option<str> = try std.sys.Fs.resolve(path)
+    let .Some(target) = target else { return false }
+    let entry: Option<std.sys.Stat> = try std.sys.Fs.lstat(target)
+    if entry is .Some(s) { s.kind == .Dir } else { false }
+}
+
+priv fn tree_same(a: Vec<Node>, b: Vec<Node>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.path != y.path || x.name != y.name || x.depth != y.depth || x.dir != y.dir || x.open != y.open { return false }
+    }
+    true
+}

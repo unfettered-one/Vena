@@ -1,0 +1,216 @@
+namespace vena
+
+priv fn code_test_act(mut c: Code, act: Act) { c.act(act, Pane {}) }
+priv fn code_test_key(mut c: Code, key: ui.KeyIn) { code_test_act(mut c, .Key { key, mods: ui.Mods {} }) }
+
+test "the line index tracks a thousand edits in a hundred thousand lines" {
+    let c = Code.of("row\n".repeat(99_999), "blood")
+    assert c.starts.len() == 100_000
+    let rng = std.rand.seeded(99)
+    for i in 0..1000u64 {
+        let row = rng.below(c.starts.len())
+        let (a, b) = c.line(row)
+        if i % 3 == 0 {
+            code_test_act(mut c, .Select { from: a, to: std.num.min(b + 1, c.text.len()) })
+            code_test_act(mut c, .Cut)
+        } else {
+            code_test_act(mut c, .Select { from: a, to: b })
+            code_test_act(mut c, .Paste { text: if i % 3 == 1 { "日本\n✨" } else { "last" } })
+        }
+    }
+    let fresh = Code.of(c.text, c.lang)
+    assert c.starts == fresh.starts
+    assert c.cols >= fresh.cols
+}
+
+test "random edits and their undo and redo keep the content versions" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let c = Code.of("hello\n世界\n", "blood")
+    let texts: Vec<str> = [c.text.clone()]
+    let versions: Vec<u64> = [c.version]
+    let revision = c.revision
+    for _ in 0..80u64 {
+        let a = c.text.floor_char_boundary(rng.below(c.text.len() + 1))
+        let b = c.text.floor_char_boundary(rng.below(c.text.len() + 1))
+        code_test_act(mut c, .Select { from: a, to: b })
+        let old = c.text.clone()
+        let v = c.version
+        let replacement = match rng.below(5) { 0u64 => "", 1u64 => "n\nm", 2u64 => "é", 3u64 => "\t", _ => "🌞\n" }
+        code_test_act(mut c, .Paste { text: replacement })
+        if c.text != old {
+            assert c.version != v
+            texts.push(c.text.clone())
+            versions.push(c.version)
+            revision += 1
+        }
+        assert c.revision == revision
+        assert c.starts == Code.of(c.text, "").starts
+    }
+    assert texts.len() > 1
+    let i = texts.len() - 1
+    while i > 0 {
+        code_test_act(mut c, .Undo)
+        i -= 1
+        revision += 1
+        assert c.text == texts[i] && c.version == versions[i] && c.revision == revision
+        assert c.starts == Code.of(c.text, "").starts
+    }
+    while i + 1 < texts.len() {
+        code_test_act(mut c, .Redo)
+        i += 1
+        revision += 1
+        assert c.text == texts[i] && c.version == versions[i] && c.revision == revision
+        assert c.starts == Code.of(c.text, "").starts
+    }
+    let abandoned = c.version
+    code_test_act(mut c, .Undo)
+    code_test_act(mut c, .Paste { text: "fresh branch" })
+    assert c.version != abandoned
+    code_test_act(mut c, .Redo)
+    assert c.text.contains("fresh branch")
+}
+
+test "neighboring typing and erasing undo in groups" {
+    let c = Code.of("", "")
+    code_test_act(mut c, .Insert { text: "a" })
+    code_test_act(mut c, .Insert { text: "é" })
+    code_test_act(mut c, .Insert { text: "界" })
+    let full = c.version
+    code_test_act(mut c, .Undo)
+    assert c.text == "" && c.caret == 0 && c.anchor == 0
+    code_test_act(mut c, .Redo)
+    assert c.text == "aé界" && c.version == full
+    code_test_key(mut c, .Backspace)
+    code_test_key(mut c, .Backspace)
+    assert c.text == "a"
+    code_test_act(mut c, .Undo)
+    assert c.text == "aé界" && c.caret == 6
+    code_test_act(mut c, .Redo)
+    assert c.text == "a" && c.caret == 1
+}
+
+test "undo drops the oldest text when history exceeds 32 MiB" {
+    let c = Code.of("", "")
+    let chunk = "x".repeat(16_777_217)
+    code_test_act(mut c, .Paste { text: chunk.clone() })
+    let first = c.version
+    code_test_act(mut c, .Paste { text: chunk.clone() })
+    assert c.text.len() == 33_554_434
+    code_test_act(mut c, .Undo)
+    assert c.text == chunk && c.version == first
+    code_test_act(mut c, .Undo)
+    assert c.text == chunk && c.version == first
+    code_test_act(mut c, .Redo)
+    assert c.text.len() == 33_554_434
+}
+
+test "one replacement updates every hit and undoes to the original selection" {
+    let c = Code.of("éAAaa\nAa界\n", "rust")
+    code_test_act(mut c, .Select { from: 6, to: 2 })
+    let matches = c.matches("aa", false, 20)
+    assert matches == [(2, 4), (4, 6), (7, 9)]
+    assert c.matches("AA", true, 1) == [(2, 4)]
+    assert c.matches("", false, 20).is_empty()
+    c.replace(matches, "x\ny")
+    assert c.text == "éx\nyx\ny\nx\ny界\n"
+    assert c.starts == Code.of(c.text, "").starts
+    code_test_act(mut c, .Undo)
+    assert c.text == "éAAaa\nAa界\n" && c.caret == 2 && c.anchor == 6
+    code_test_act(mut c, .Redo)
+    assert c.text == "éx\nyx\ny\nx\ny界\n"
+}
+
+test "an edit invalidates later lexer checkpoints without losing multiline state" {
+    let c = Code.of("/*\n${"word\n".repeat(130)}*/", "rust")
+    c.warm(130)
+    let lexer = c.lexer_at(129)
+    let spans: Vec<syntax.Span> = []
+    syntax.lex_line(mut lexer, "word", mut spans)
+    assert spans[0].tone == .Comment
+    code_test_act(mut c, .Select { from: 0, to: 2 })
+    code_test_act(mut c, .Paste { text: "ok" })
+    lexer = c.lexer_at(129)
+    syntax.lex_line(mut lexer, "word", mut spans)
+    assert spans[0].tone != .Comment
+    code_test_act(mut c, .Undo)
+    c.warm(129)
+    lexer = c.lexer_at(129)
+    syntax.lex_line(mut lexer, "word", mut spans)
+    assert spans[0].tone == .Comment
+    c.lang = "python"
+    lexer = c.lexer_at(129)
+    syntax.lex_line(mut lexer, "word", mut spans)
+    assert spans[0].tone != .Comment
+    c.warm(129)
+    lexer = c.lexer_at(129)
+    syntax.lex_line(mut lexer, "word", mut spans)
+    assert spans[0].tone != .Comment
+}
+
+test "paired typing wraps selections, skips closers, and splits braces" {
+    let c = Code.of("  let x = ", "blood")
+    code_test_act(mut c, .GoTo { row: 0, col: 10 })
+    code_test_act(mut c, .Insert { text: "{" })
+    assert c.text == "  let x = {}" && c.caret == 11
+    assert c.pair() == .Some((10, 11))
+    let version = c.version
+    code_test_act(mut c, .Insert { text: "}" })
+    assert c.caret == 12 && c.version == version
+    code_test_key(mut c, .Left)
+    code_test_key(mut c, .Enter)
+    assert c.text == "  let x = {\n    \n  }" && c.caret == 16
+    code_test_act(mut c, .Undo)
+    code_test_key(mut c, .Backspace)
+    assert c.text == "  let x = "
+    code_test_act(mut c, .Select { from: 6, to: 7 })
+    code_test_act(mut c, .Insert { text: "\"" })
+    assert c.text == "  let \"x\" = " && c.selected() == "x"
+}
+
+test "line operations and keys preserve a selected block" {
+    let c = Code.of("one\n  two\n  three\nlast", "python")
+    assert c.tab == "  "
+    code_test_act(mut c, .Select { from: 4, to: 17 })
+    code_test_key(mut c, .Tab)
+    assert c.text == "one\n    two\n    three\nlast"
+    code_test_act(mut c, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert c.text == "one\n  two\n  three\nlast"
+    code_test_act(mut c, .Key { key: .Char { ch: '/' }, mods: ui.Mods { cmd: true } })
+    assert c.text == "one\n  # two\n  # three\nlast"
+    code_test_act(mut c, .Comment)
+    assert c.text == "one\n  two\n  three\nlast"
+    code_test_act(mut c, .Key { key: .Up, mods: ui.Mods { opt: true } })
+    assert c.text == "  two\n  three\none\nlast"
+    code_test_act(mut c, .Key { key: .Down, mods: ui.Mods { opt: true, shift: true } })
+    assert c.text == "  two\n  three\n  two\n  three\none\nlast"
+    code_test_act(mut c, .GoTo { row: 4, col: 1 })
+    assert c.selected() == ""
+    code_test_act(mut c, .Cut)
+    assert c.text == "  two\n  three\n  two\n  three\nlast"
+}
+
+test "pointer and byte positions stay at valid UTF-8 boundaries" {
+    let c = Code.of("ab\n日本x", "")
+    code_test_act(mut c, .Press { row: 1.0, col: 2.0, clicks: 1, extend: false })
+    assert c.caret == 6 && c.col_of(c.caret) == 2
+    code_test_act(mut c, .GoTo { row: 1, col: 1 })
+    assert c.caret == 3
+    code_test_act(mut c, .Select { from: 4, to: std.u64.MAX })
+    assert c.selected() == "日本x"
+    code_test_act(mut c, .Press { row: 1.0e30, col: 1.0e30, clicks: 1, extend: false })
+    assert c.caret == c.text.len()
+    let col: u64 = 0
+    assert c.piece(3, c.text.len(), mut col, 1, 4) == ("本x", 1, 3)
+    assert col == 5
+}
+
+test "bracket search stops at its byte limit and language lookup uses lexer names" {
+    let c = Code.of("(${"x".repeat(100_000)})", "")
+    assert c.pair() == .None
+    code_test_act(mut c, .Select { from: c.text.len(), to: c.text.len() })
+    assert c.pair() == .None
+    assert lang_of("C:\\Source\\File.TSX") == "tsx"
+    assert lang_of("./.bashrc") == "sh"
+    assert lang_of("foo.py") == "python"
+    assert lang_of("foo.unknown") == ""
+}

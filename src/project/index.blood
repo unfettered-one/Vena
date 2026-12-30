@@ -1,0 +1,156 @@
+namespace vena
+
+pub struct Index {
+    root: str = "",
+    files: Vec<str> = [],
+    done: bool = true,
+    priv pending: Vec<str> = [],
+    priv ignores: Vec<IndexIgnore> = [],
+}
+
+priv enum IndexIgnore {
+    Name(str),
+    Folder(str),
+    Root(str),
+    RootFolder(str),
+    Suffix(str),
+}
+
+priv const INDEX_MAX_FILES: u64 = 200000
+
+pub fn Index.of(root: str) -> Index {
+    Index { root: root.clone(), done: false, pending: [""] }
+}
+
+pub fn skipped(name: str) -> bool {
+    match name {
+        ".git" | "node_modules" | "target" | "build" | "dist" | "out" | ".next" | ".venv" | "venv" | "__pycache__" | ".cache" | ".gradle" | "Pods" | ".idea" | ".blood" => true,
+        _ => false,
+    }
+}
+
+priv fn index_ignore(line: str) -> Option<IndexIgnore> {
+    if line.is_empty() || line.starts_with("#") || line.starts_with("!") { return .None }
+    let root = line.starts_with("/")
+    let folder = line.ends_with("/")
+    let start: u64 = if root { 1 } else { 0 }
+    let end = if folder { line.len() - 1 } else { line.len() }
+    if start >= end { return .None }
+    let suffix = !root && !folder && line.starts_with("*.") && line.len() > 2
+    let body = line[if suffix { 1 } else { start }..end]
+    if body.contains("/") || body.contains("*") || body.contains("?") || body.contains("[") || body.contains("\\") {
+        return .None
+    }
+    let name = body.clone()
+    .Some(if suffix { .Suffix(move name) }
+    else if root && folder { .RootFolder(move name) }
+    else if root { .Root(move name) }
+    else if folder { .Folder(move name) }
+    else { .Name(move name) })
+}
+
+priv fn index_read_ignores(path: str) -> Vec<IndexIgnore> needs { std.sys.Fs } {
+    let contents: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, std.sys.MAX_FILE_LEN) ?? std.bytes.Bytes.new()
+    let bytes = contents.view_of()
+    let ignores: Vec<IndexIgnore> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        while end > start && bytes[end - 1] == ' ' { end -= 1 }
+        let line: Option<str> = try std.bytes.to_str(bytes[start..end])
+        if line is .Some(line) && index_ignore(line) is .Some(rule) {
+            ignores.push(move rule)
+        }
+    }
+    ignores
+}
+
+priv fn index_ignored(rules: [IndexIgnore], name: str, folder: bool, root: bool) -> bool {
+    for rule in rules {
+        let ignored = match rule {
+            .Name(s) => name == s,
+            .Folder(s) => folder && name == s,
+            .Root(s) => root && name == s,
+            .RootFolder(s) => root && folder && name == s,
+            .Suffix(s) => name.ends_with(s),
+        }
+        if ignored { return true }
+    }
+    false
+}
+
+pub fn Index.step(mut x: Index, most: u64) needs { std.sys.Fs } {
+    if x.done || most == 0 { return }
+    let end = x.root.len()
+    while end > 1 && x.root.byte(end - 1) == '/' { end -= 1 }
+    let root = if end == 0 { "." } else { x.root[0..end].clone() }
+    for _ in 0..most {
+        if x.files.len() >= INDEX_MAX_FILES || x.pending.is_empty() { break }
+        let relative = x.pending.pop() ?? ""
+        let path = std.path.join(root, relative)
+        let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        if !(stat is .Some(s) && s.kind is .Dir) { continue }
+        let at_root = relative.is_empty()
+        if at_root { x.ignores = index_read_ignores(std.path.join(path, ".gitignore")) }
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) ?? []
+        for entry in entries {
+            let folder = entry.kind is .Dir
+            if !folder && !(entry.kind is .File) { continue }
+            if (folder && skipped(entry.name)) || index_ignored(x.ignores, entry.name, folder, at_root) { continue }
+            let child = std.path.join(relative, entry.name)
+            if folder { x.pending.push(move child) }
+            else {
+                x.files.push(move child)
+                if x.files.len() >= INDEX_MAX_FILES { break }
+            }
+        }
+    }
+    x.done = x.pending.is_empty() || x.files.len() >= INDEX_MAX_FILES
+    if x.done {
+        x.pending.clear()
+        x.ignores.clear()
+    }
+}
+
+// The heap's greatest item is the weakest match.
+@derive(Copy, std.Ord)
+priv struct IndexHit { folder: bool, score: std.Reverse<i64>, at: u64 }
+
+priv fn index_recent(files: [str], recent: [str], most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen = std.Set.new<str>()
+    for group in [recent, files] {
+        for path in group {
+            if out.len() == most { return out }
+            if seen.insert(path.clone()) { out.push(path.clone()) }
+        }
+    }
+    out
+}
+
+pub fn Index.rank(x: Index, query: str, recent: [str], most: u64) -> Vec<str> {
+    if most == 0 { return [] }
+    if query.is_empty() { return index_recent(x.files, recent, most) }
+    let needle: [u8] = query
+    let fold = fuzzy.fold_of(.Smart, needle)
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let best = std.BinaryHeap.new<IndexHit>()
+    for at in 0..x.files.len() {
+        let path: [u8] = x.files[at]
+        let start = if std.bytes.rfind_byte(path, '/') is .Some(slash) { slash + 1 } else { 0 }
+        let name_score = matcher.score_only_folded(needle, path[start..path.len()], fold)
+        let folder = name_score.is_none()
+        let score = if folder && start > 0 { matcher.score_only_folded(needle, path, fold) } else { name_score }
+        let .Some(score) = score else { continue }
+        let hit = IndexHit { folder, score: std.Reverse { value: score }, at }
+        if best.len() < most { best.push(hit) }
+        else if best.peek_cloned() is .Some(last) && std.Ord.cmp(hit, last) is .Less {
+            let _ = best.replace_top(hit)
+        }
+    }
+    let hits = std.BinaryHeap.into_sorted_vec(move best)
+    let out: Vec<str> = Vec.with_capacity(hits.len())
+    for hit in hits { out.push(x.files[hit.at].clone()) }
+    out
+}

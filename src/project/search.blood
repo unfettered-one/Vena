@@ -1,0 +1,78 @@
+namespace vena
+
+pub struct Hit { file: str, row: u64, col: u64, len: u64, line: str }
+
+pub struct Search {
+    needle: str = ""
+    exact: bool = false
+    hits: Vec<Hit> = []
+    done: bool = true
+    at: u64 = 0
+    root: str = ""
+}
+
+priv const search_max_file: u64 = 4 * 1024 * 1024
+priv const search_max_hits: u64 = 2000
+
+pub fn Search.of(root: str, needle: str, exact: bool) -> Search {
+    Search { root: root.clone(), needle: needle.clone(), exact: exact, done: needle.is_empty() }
+}
+
+pub fn Search.step(mut s: Search, files: [str], most_bytes: u64) needs { std.sys.Fs } {
+    let remaining = most_bytes
+    let needle = if s.exact { s.needle.clone() } else { std.text.ascii_lower_str(s.needle) }
+    while remaining > 0 && s.at < files.len && !needle.is_empty() && s.hits.len() < search_max_hits {
+        let file = files[s.at]
+        s.at += 1
+        let bytes = search_read(std.path.join(s.root, file)) catch { std.sys.IoError { .. } => continue }
+        remaining -= std.num.min(remaining, bytes.len())
+        if bytes.len() > search_max_file { continue }
+        let prefix = std.num.min(bytes.len(), 8192)
+        if std.bytes.find_byte(bytes.view_of(), 0, prefix, 0) < prefix { continue }
+        let text = std.bytes.Bytes.into_str(move bytes) catch { std.Malformed { .. } => continue }
+        search_collect(mut s, file, text, needle)
+    }
+    s.done = s.at >= files.len || needle.is_empty() || s.hits.len() >= search_max_hits
+}
+
+priv fn search_read(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    let bytes = std.bytes.Bytes.new()
+    if stat.kind is .File && stat.len <= search_max_file {
+        let read = std.sys.Fs.read_at(fd, 0, stat.len + 1, mut bytes)?
+        if read > stat.len && read <= search_max_file {
+            let _ = std.sys.Fs.read_at(fd, read, search_max_file + 1 - read, mut bytes)?
+        }
+    }
+    bytes
+}
+
+priv fn search_collect(mut s: Search, file: str, text: str, needle: str) {
+    let folded = if s.exact { "" } else { std.text.ascii_lower_str(text) }
+    let start: u64 = 0
+    let row: u64 = 0
+    while start < text.len() && s.hits.len() < search_max_hits {
+        let next = text.find_from("\n", start) ?? text.len()
+        let end = if next > start && text.byte(next - 1) == 13 { next - 1 } else { next }
+        let haystack = if s.exact { text[start..end] } else { folded[start..end] }
+        let col: u64 = 0
+        while s.hits.len() < search_max_hits && (try haystack.find_from(needle, col)) is .Ok(found) {
+            let line = search_preview(text, start, end, found, needle.len())
+            s.hits.push(Hit { file: file.clone(), row: row, col: found, len: needle.len(), line: move line })
+            col = found + needle.len()
+        }
+        start = next + 1
+        row += 1
+    }
+}
+
+priv fn search_preview(text: str, start: u64, end: u64, col: u64, len: u64) -> str {
+    if end - start <= 200 { return text[start..end].clone() }
+    let context = (200 - std.num.min(200, len)) / 2
+    let left = std.text.floor_char_boundary(text, std.num.min(start + col - std.num.min(col, context), end - 200))
+    if start + col + len > left + 200 { left = start + col }
+    let right = std.text.floor_char_boundary(text, std.num.min(end, left + 200))
+    text[left..right].clone()
+}

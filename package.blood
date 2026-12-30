@@ -1,3 +1,4 @@
+/// A native code editor.
 Package {
     name: "vena"
     version: "0.0.0"
@@ -5,7 +6,22 @@ Package {
     src: "src"
     entry: "vena.app.main"
     deps: [
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "syntax", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "vt", source: .Blood }
     ]
+    // The terminal package can also reach remote terminals, so it asks for these. Vena only opens local ones.
+    grants: [
+        Grant { via: ["ui.terminal", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ui.terminal", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["ui.terminal", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["ui.terminal", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
 }

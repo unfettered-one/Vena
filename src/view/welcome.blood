@@ -1,0 +1,22 @@
+/// What shows when no file is open.
+namespace vena.app
+
+priv fn welcome(s: App, mut v: ui.View<Msg>, lay: Lay) {
+    v.col("code", ui.Box { h: .Fixed(lay.code_h), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+        v.text("name", "Vena", words(mut v, INK, 34.0, ui.FACE_SEMIBOLD))
+        v.text("hint", if s.folder.is_empty() { "Open a folder to start." } else { "Pick a file on the left, or go to one by name." }, words(mut v, QUIET, 13.5, ui.FACE_REGULAR))
+        v.spacer("gap", .Fixed(1.0), .Fixed(8.0))
+        let pick: [(str, str, str, Command); 4] = [
+            ("folder", "Open folder", "⇧O", .OpenFolder), ("go", "Go to file", "P", .GoFile)
+            ("new", "New file", "N", .NewFile), ("term", "Terminal", "J", .ToggleTerm)
+        ]
+        for (key, label, keys, c) in pick {
+            v.row(key, ui.Box { w: .Fixed(260.0), h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { hover_bg: .Some(rgb(EDGE)), radius: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
+                v.on_click(.Do(c))
+                v.text("label", label, words(mut v, SOFT, 13.0, ui.FACE_REGULAR))
+                v.space()
+                v.text("keys", keys_text(keys), words(mut v, QUIET, 12.0, ui.FACE_REGULAR))
+            }
+        }
+    }
+}

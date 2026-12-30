@@ -1,0 +1,31 @@
+/// Keeps what is open for the next start.
+namespace vena.app
+
+pub fn App.session(s: App) -> vena.Session {
+    let files: Vec<vena.OpenFile> = []
+    let active: u64 = 0
+    for i in 0..s.docs.len() {
+        if s.docs[i].path.is_empty() { continue }
+        if i == s.at { active = files.len() }
+        files.push(vena.OpenFile { path: s.docs[i].path.clone(), caret: s.docs[i].code.caret, top: s.docs[i].code.top.to_f64() })
+    }
+    vena.Session { folder: s.folder.clone(), files: move files, active, side: s.side_on, term: s.term_on, recent: s.recent.clone() }
+}
+
+/// Opens what was open the last time.
+pub fn App.restore(mut s: App, was: vena.Session) needs { std.sys.Fs } {
+    if !was.folder.is_empty() && (std.sys.Fs.exists(was.folder) catch { std.sys.IoError { .. } => false }) { s.open_folder(was.folder) }
+    s.side_on = was.side
+    let want = if was.active < was.files.len() { was.files[was.active].path.clone() } else { "" }
+    for f in was.files {
+        if !s.open_path(f.path) { continue }
+        let c = s.docs[s.at].code
+        let at = std.text.floor_char_boundary(c.text, std.num.min(f.caret, c.text.len()))
+        s.docs[s.at].code.caret = at
+        s.docs[s.at].code.anchor = at
+        s.docs[s.at].code.top = f.top.to_f32()
+    }
+    for i in 0..s.docs.len() { if s.docs[i].path == want { s.at = i } }
+    s.recent = was.recent.clone()
+    s.note = ""
+}

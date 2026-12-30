@@ -1,0 +1,40 @@
+/// The bottom row.
+namespace vena.app
+
+priv fn status(s: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL)), border: .Some(rgb(EDGE)), pad: ui.Insets.xy(12.0, 0.0) })
+    v.row("status", ui.Box { h: .Fixed(STATUS_H), gap: 16.0, align: .Center, style: st }) { mut v =>
+        let quiet = words(mut v, QUIET, 11.5, ui.FACE_REGULAR)
+        if !s.branch.is_empty() {
+            v.row("branch", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                v.system_symbol("s", "arrow.triangle.branch", 12.0, 10.0, 1u8, .Color { color: rgb(QUIET) })
+                v.text("name", s.branch, quiet)
+            }
+        }
+        let bad = s.trouble()
+        let said: Option<vena.Problem> = .None
+        if s.at < s.docs.len() {
+            let row = s.docs[s.at].code.row_of(s.docs[s.at].code.caret)
+            for q in bad { if q.row == row && said is .None { said = .Some(q.clone()) } }
+        }
+        if s.note.is_empty() && said is .Some(q) { v.text_box("said", q.text.replace("\n", " "), .Fill, .Fixed(16.0), words(mut v, level_ink(q.level), 11.5, ui.FACE_MEDIUM)) }
+        else if !s.note.is_empty() { v.text("note", s.note, words(mut v, 0xf0b985, 11.5, ui.FACE_MEDIUM)) }
+        else if s.at < s.docs.len() && !s.docs[s.at].path.is_empty() { v.text("path", vena.inside(s.folder, s.docs[s.at].path), quiet) }
+        if !(s.note.is_empty() && said is .Some(_)) { v.space() }
+        if s.at >= s.docs.len() { return }
+        let d = s.docs[s.at]
+        let row = d.code.row_of(d.code.caret)
+        if !bad.is_empty() {
+            v.row("bad", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                v.on_click(.Do(.NextProblem))
+                v.text("n", if bad.len() == 1 { "1 problem" } else { "${bad.len()} problems" }, words(mut v, 0xf2707a, 11.5, ui.FACE_MEDIUM))
+            }
+        }
+        let (a, b) = d.code.selection()
+        if a != b { v.text("picked", "${b - a} selected", quiet) }
+        v.text("place", "Line ${row + 1}, column ${d.code.col_of(d.code.caret) + 1}", quiet)
+        v.text("tab", if d.code.tab == "\t" { "Tabs" } else { "Spaces: ${d.code.tab.len()}" }, quiet)
+        v.text("ends", if d.ends is .Crlf { "CRLF" } else { "LF" }, quiet)
+        v.text("lang", if d.code.lang.is_empty() { "Plain text" } else { d.code.lang.clone() }, quiet)
+    }
+}

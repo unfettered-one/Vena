@@ -1,0 +1,123 @@
+namespace vena
+
+test "index spends its step budget on folders and then stops" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/src/nested")?
+        std.sys.write_text("/project/README", "")?
+        std.sys.write_text("/project/src/main.blood", "")?
+        std.sys.write_text("/project/src/nested/lib.blood", "")?
+        let x = Index.of("/project")
+        assert x.root == "/project" && !x.done && x.files.is_empty()
+        x.step(0)
+        assert !x.done && x.files.is_empty()
+        x.step(1)
+        assert !x.done && x.files == ["README"]
+        x.step(1)
+        assert !x.done && x.files == ["README", "src/main.blood"]
+        x.step(1)
+        assert x.done && x.files == ["README", "src/main.blood", "src/nested/lib.blood"]
+        x.step(10)
+        assert x.done && x.files.len() == 3
+    }
+}
+
+test "index skips generated folders and applies supported root gitignore rules" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/nested/cache-only")?
+        std.sys.Fs.make_dir_all("/project/.git")?
+        std.sys.Fs.make_dir_all("/project/nested/vendor")?
+        std.sys.Fs.make_dir_all("/project/anchored-dir")?
+        std.sys.Fs.make_dir_all("/project/nested/anchored-dir")?
+        let ignored = "/project/.gitignore"
+        std.sys.write_text(ignored, "# comment\r\nplain\r\ncache-only/\n/anchored\n/anchored-dir/\n*.tmp\n!plain\nnested/child\n[ab].txt\nkeep?.txt\n")?
+        std.sys.write_text("/project/.git/config", "")?
+        std.sys.write_text("/project/anchored", "")?
+        std.sys.write_text("/project/anchored-dir/hidden", "")?
+        std.sys.write_text("/project/nested/anchored-dir/visible", "")?
+        std.sys.write_text("/project/cache-only", "")?
+        std.sys.write_text("/project/nested/cache-only/hidden", "")?
+        std.sys.write_text("/project/plain", "")?
+        std.sys.write_text("/project/nested/plain", "")?
+        std.sys.write_text("/project/nested/extra.tmp", "")?
+        std.sys.write_text("/project/nested/anchored", "")?
+        std.sys.write_text("/project/nested/child", "")?
+        std.sys.write_text("/project/nested/vendor/live", "")?
+        std.sys.write_text("/project/nested/.gitignore", "vendor/\n")?
+        std.sys.write_text("/project/a.txt", "")?
+        std.sys.write_text("/project/keep1.txt", "")?
+        std.sys.write_text("/project/build", "")?
+        let x = Index.of("/project")
+        x.step(20)
+        assert x.done
+        x.files.sort()
+        assert x.files == [".gitignore", "a.txt", "build", "cache-only", "keep1.txt", "nested/.gitignore", "nested/anchored", "nested/anchored-dir/visible", "nested/child", "nested/vendor/live"]
+    }
+}
+
+test "index knows the generated folder names" {
+    for name in [".git", "node_modules", "target", "build", "dist", "out", ".next", ".venv", "venv", "__pycache__", ".cache", ".gradle", "Pods", ".idea", ".blood"] {
+        assert skipped(name)
+    }
+    assert !skipped("src") && !skipped("build.blood") && !skipped("pods")
+}
+
+test "index ignores malformed rules, missing folders and links to folders" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/removed")?
+        std.sys.Fs.make_dir_all("/project/changed")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.write_text("/outside/private", "")?
+        std.sys.write_text("/project/leave-out", "")?
+        std.sys.Fs.write("/project/.gitignore", [255, 10, 'l', 'e', 'a', 'v', 'e', '-', 'o', 'u', 't', 10])?
+        std.sys.Fs.symlink("/outside", "/project/alias")?
+        let alias = Index.of("/project/alias/")
+        alias.step(1)
+        assert alias.done && alias.files.is_empty()
+        let x = Index.of("/project")
+        x.step(1)
+        std.sys.Fs.remove("/project/removed")?
+        std.sys.Fs.remove("/project/changed")?
+        std.sys.Fs.symlink("/outside", "/project/changed")?
+        x.step(20)
+        assert x.done && x.files == [".gitignore"]
+        let missing = Index.of("/does-not-exist")
+        missing.step(1)
+        assert missing.done && missing.files.is_empty()
+    }
+}
+
+test "index stops at 200000 files with folders still pending" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/a-folder")?
+        std.sys.write_text("/project/a-folder/never-indexed", "")?
+        std.sys.write_text("/project/one", "")?
+        std.sys.write_text("/project/two", "")?
+        let x = Index.of("/project")
+        x.files = Vec.filled(199999, "previously-indexed")
+        x.step(10)
+        assert x.done && x.files.len() == 200000
+        assert x.files[199999] == "one" || x.files[199999] == "two"
+    }
+}
+
+test "index ranks recent paths first for an empty query" {
+    let x = Index { files: ["a", "b", "c"] }
+    assert x.rank("", ["b", "b", "d"], 10) == ["b", "d", "a", "c"]
+    assert x.rank("", ["b", "d"], 1) == ["b"]
+    assert x.rank("", ["b"], 0).is_empty()
+}
+
+test "index ranks filename matches above folder matches and keeps only the best" {
+    let x = Index { files: ["main/other", "deep/m_a_i_n.blood", "src/main.blood", "other/main.blood", "deep/notes"] }
+    assert x.rank("main", ["deep/notes"], 2) == ["src/main.blood", "other/main.blood"]
+    assert x.rank("main", [], 20) == ["src/main.blood", "other/main.blood", "deep/m_a_i_n.blood", "main/other"]
+    assert x.rank("src/main", [], 1) == ["src/main.blood"]
+    assert x.rank("missing", [], 10).is_empty()
+    assert x.rank("main", [], 0).is_empty()
+}
+
+test "index matches unicode filenames" {
+    let x = Index { files: ["café/notes", "docs/Café.md", "utf8/咖啡.txt"] }
+    assert x.rank("café", [], 2) == ["docs/Café.md", "café/notes"]
+    assert x.rank("咖啡", [], 1) == ["utf8/咖啡.txt"]
+}

@@ -1,0 +1,178 @@
+namespace vena
+
+test "loads UTF-8 bytes and round trips all line ending forms" {
+    provide { std.sys.MemFs } {
+        for (raw, text, ends, bom) in [
+            ("", "", Ends.Lf, false),
+            ("é\nλ\n", "é\nλ\n", Ends.Lf, false),
+            ("a\r\nb\r\n", "a\nb\n", Ends.Crlf, false),
+            ("a\r\nb\nc\r\n", "a\r\nb\nc\r\n", Ends.Lf, false),
+            ("\u{FEFF}é\r\r\n\u{0000}", "é\r\n\u{0000}", Ends.Crlf, true),
+            ("\u{FEFF}\u{FEFF}\r", "\u{FEFF}\r", Ends.Lf, true),
+            ("\u{FEFF}", "", Ends.Lf, true),
+        ] {
+            std.sys.write_text("/note", raw)?
+            let loaded = load("/note")?
+            assert loaded.text == text && loaded.ends == ends && loaded.bom == bom
+            assert loaded.stamp.len == raw.len() && stamp("/note") == .Some(loaded.stamp)
+            let saved = save("/note", loaded.text, loaded.ends, loaded.bom, .Some(loaded.stamp))?
+            assert stamp("/note") == .Some(saved)
+            assert std.sys.Fs.read("/note")? == std.bytes.of_str(raw)
+        }
+    }
+}
+
+test "bad bytes and files outside the size limit do not load" {
+    provide { std.sys.MemFs } {
+        assert load("/absent") is .Err(.Missing)
+        std.sys.Fs.write("/binary", [255, 0, 10])?
+        assert load("/binary") is .Err(.Binary)
+        assert load("/") is .Err(.Failed)
+    }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vena-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("large")?
+        let file = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.truncate(file, FILE_MAX + 1)?
+        assert load(path) is .Err(.TooBig)
+    }
+}
+
+test "refuses a stale or removed target without overwriting user data" {
+    provide { std.sys.MemFs } {
+        let original = save("/note", "before", .Lf, false, .None)?
+        std.sys.write_text("/note", "edited")?
+        std.sys.Fs.set_times("/note", .Omit, .Now)?
+        assert save("/note", "unsaved", .Lf, false, .Some(original)) is .Err(.Changed)
+        assert std.sys.Fs.read_text("/note")? == "edited"
+        std.sys.Fs.remove("/note")?
+        assert save("/note", "unsaved", .Lf, false, .Some(original)) is .Err(.Changed)
+        assert !std.sys.Fs.exists("/note")?
+        std.sys.Fs.create_dir("/note")?
+        assert save("/note", "unsaved", .Lf, false, .None) is .Err(.Failed)
+        assert std.sys.Fs.stat("/note")?.kind == .Dir
+        assert save("/missing/", "unsaved", .Lf, false, .None) is .Err(.Failed)
+        assert !std.sys.Fs.exists("/missing")?
+        assert std.sys.Fs.list("/")?.len() == 1
+    }
+}
+
+priv layer FilesRenameDenied: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(r#from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        fail std.sys.io(.Denied, to.display_safe())
+    }
+    ..
+}
+
+priv layer FilesRestrictiveMask: std.sys.Fs needs { std.sys.Fs } {
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        std.sys.Fs.open_mode_os(path, how, mode & 0o700)?
+    }
+    ..
+}
+
+test "a failed atomic publish leaves the original and removes the staging file" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/note", "original")?
+        let known = stamp("/note")
+        provide { FilesRenameDenied } {
+            assert save("/note", "pending", .Lf, false, known) is .Err(.Denied)
+        }
+        assert std.sys.Fs.read_text("/note")? == "original"
+        assert stamp("/note") == known && std.sys.Fs.list("/")?.len() == 1
+    }
+}
+
+test "creates missing parents and never replaces an existing entry" {
+    provide { std.sys.MemFs } {
+        assert make_file("relative") && !make_file("relative")
+        assert make_folder("/work/deep/folder")
+        assert !make_folder("/work/deep/folder")
+        assert make_file("/work/deep/nested/note")
+        std.sys.write_text("/work/deep/nested/note", "keep")?
+        assert !make_file("/work/deep/nested/note")
+        assert !make_folder("/work/deep/nested/note")
+        assert !make_file("/work/deep/folder")
+        assert !make_file("/work/deep/nested/note/child")
+        assert std.sys.Fs.read_text("/work/deep/nested/note")? == "keep"
+        std.sys.Fs.symlink("missing", "/work/broken")?
+        assert !make_file("/work/broken") && !make_folder("/work/broken")
+        assert !std.sys.Fs.exists("/work/missing")?
+        assert std.sys.Fs.read_link("/work/broken")? == "missing"
+    }
+}
+
+test "path helpers distinguish children from siblings" {
+    assert files_inside(.Windows, "C:\\work", "C:\\work\\sub\\note") == "sub\\note"
+    assert files_inside(.Windows, "C:\\work", "C:\\workbench\\sub\\note") == "C:\\workbench\\sub\\note"
+    assert files_inside(.Windows, "C:\\work", "D:\\work\\sub\\note") == "D:\\work\\sub\\note"
+    assert files_inside(.Windows, "c:\\Work", "C:\\work\\sub\\note") == "sub\\note"
+    assert files_inside(.Windows, "C:\\\\", "C:\\work\\sub\\note") == "work\\sub\\note"
+    if std.os.target() == .Windows {
+        assert base("C:\\work\\note") == "note"
+        assert dir("C:\\work\\note") == "C:\\work"
+        assert join("C:\\work", "note") == "C:\\work\\note"
+        assert inside("C:\\work", "C:\\work\\sub\\note") == "sub\\note"
+        assert inside("C:\\work", "D:\\work\\sub\\note") == "D:\\work\\sub\\note"
+    } else {
+        assert base("/work/note") == "note"
+        assert dir("/work/note") == "/work"
+        assert join("/work", "note") == "/work/note"
+        assert inside("/work", "/work/sub/note") == "sub/note"
+        assert inside("/work", "/workbench/note") == "/workbench/note"
+        assert inside("/work", "/work/../note") == "/work/../note"
+        assert inside(".", "./note") == "note"
+    }
+}
+
+test "a real save writes CRLF through a symlink and preserves permissions" {
+    if std.os.target() == .Windows { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vena-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("note")?
+        let link = tmp.join("link")?
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o750)?
+        let wrote = try std.sys.Fs.write_all(file, "\u{FEFF}a\r\nb\r\n")
+        std.sys.Fs.close(move file)?
+        wrote?
+        let mode = std.sys.Fs.stat(path)?.mode
+        std.sys.Fs.symlink("note", link)?
+        let loaded = load(link)?
+        assert loaded.text == "a\nb\n" && loaded.ends == .Crlf && loaded.bom
+        let saved = save(link, loaded.text, loaded.ends, loaded.bom, .Some(loaded.stamp))?
+        assert std.sys.Fs.read(path)? == std.bytes.of_str("\u{FEFF}a\r\nb\r\n")
+        assert std.sys.Fs.stat(path)?.mode == mode
+        assert std.sys.Fs.read_link(link)? == "note"
+        assert stamp(link) == .Some(saved) && stamp(path) == .Some(saved)
+        provide { FilesRestrictiveMask } {
+            let _ = save(link, "edited\n", .Crlf, true, .Some(saved))?
+        }
+        assert std.sys.Fs.read(path)? == std.bytes.of_str("\u{FEFF}edited\r\n")
+        assert std.sys.Fs.stat(path)?.mode == mode
+        let created = tmp.join("created")?
+        let normal = tmp.join("normal")?
+        assert make_file(normal)
+        let _ = save(created, "new", .Lf, false, .None)?
+        assert std.sys.Fs.stat(created)?.mode == std.sys.Fs.stat(normal)?.mode
+    }
+}
+
+test "permission failure leaves the real target and directory unchanged" {
+    if std.os.target() == .Windows { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vena-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("readonly")?
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o400)?
+        let wrote = try std.sys.Fs.write_all(file, "keep")
+        std.sys.Fs.close(move file)?
+        wrote?
+        assert save(path, "replace", .Lf, false, stamp(path)) is .Err(.Denied)
+        assert std.sys.Fs.read_text(path)? == "keep"
+        assert (std.sys.Fs.stat(path)?.mode & 0o222) == 0
+        assert std.sys.Fs.list(tmp.path())?.len() == 1
+    }
+}

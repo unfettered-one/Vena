@@ -1,0 +1,223 @@
+namespace vena
+
+test "LSP commands match editor languages" {
+    assert server_for("blood") == .Some(["blood", "lsp", "--stdio"])
+    assert server_for("typescript") == .Some(["typescript-language-server", "--stdio"])
+    assert server_for("javascript") == .Some(["typescript-language-server", "--stdio"])
+    assert server_for("python") == .Some(["pyright-langserver", "--stdio"])
+    assert server_for("rust") == .Some(["rust-analyzer"])
+    assert server_for("go") == .Some(["gopls"])
+    assert server_for("cpp") == .Some(["clangd"])
+    assert server_for("markdown").is_none()
+}
+
+priv fn lsp_test_body(move frame: LspFrame) -> str {
+    if frame is .Body(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+}
+
+test "LSP framing handles split headers, split bodies, and joined messages" {
+    let wire = LspFrames { bytes: std.bytes.Bytes.new(), at: 0, length: .None }
+    wire.bytes.push_str("Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-Len")
+    assert lsp_frame(mut wire) is .Waiting
+    wire.bytes.push_str("gth: 8\r\n\r")
+    assert lsp_frame(mut wire) is .Waiting
+    wire.bytes.push_str("\n\"é")
+    assert lsp_frame(mut wire) is .Waiting
+    wire.bytes.push_str("🙂\"Content-Length: 4\r\n\r\nnull")
+    assert lsp_test_body(lsp_frame(mut wire)) == "\"é🙂\""
+    assert lsp_test_body(lsp_frame(mut wire)) == "null"
+    assert lsp_frame(mut wire) is .Waiting
+}
+
+test "LSP framing refuses lengths it cannot safely buffer" {
+    let wire = LspFrames { bytes: std.bytes.Bytes.new(), at: 0, length: .None }
+    wire.bytes.push_str("Content-Length: 18446744073709551616\r\n\r\n")
+    assert lsp_frame(mut wire) is .Broken
+    wire.bytes.clear()
+    wire.bytes.push_str("Content-Length: 1\r\nContent-Length: 2\r\n\r\n")
+    assert lsp_frame(mut wire) is .Broken
+}
+
+test "LSP byte columns round trip UTF-8 and UTF-16 across CRLF lines" {
+    let doc = lsp_doc("/x", "one\r\naé🙂z\rnext\n", 1)
+    let p = lsp_point(doc, 1, 7)
+    assert lsp_position(p, true) == r#"{"line":1,"character":7}"#
+    assert lsp_position(p, false) == r#"{"line":1,"character":4}"#
+    assert lsp_byte(doc, true, 1, 7) == 7
+    assert lsp_byte(doc, false, 1, 4) == 7
+    assert lsp_byte(doc, true, 1, 6) == 3
+    assert lsp_byte(doc, false, 1, 3) == 3
+    assert lsp_byte(doc, false, 1, std.u64.MAX) == 8
+    assert lsp_byte(doc, true, std.u64.MAX, std.u64.MAX) == 0
+    assert lsp_position(lsp_point(doc, 3, 10), false) == r#"{"line":3,"character":0}"#
+}
+
+@target(os: "macos", os: "linux")
+test "LSP missing executable fails at start" {
+    provide { std.sys.Host } {
+        let result = try Lsp.start(["/vena-no-such-language-server"], "/")
+        match move result {
+            .Err(err) => assert err.kind is .NotFound,
+            .Ok(l) => {
+                l.stop()
+                std.r#test.fail_msg("expected spawn failure")
+            },
+        }
+    }
+}
+
+@target(os: "macos", os: "linux")
+@timeout(ms: 20000)
+test "LSP live Blood reports a type error then clears it after an unsaved fix" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vena-lsp")?
+        defer dir.close()?
+        let folder = dir.path()
+        let home = std.sys.Env.var("HOME") ?? ""
+        let executable = "$home/.blood/bin/blood"
+        let path = dir.join("src/main.blood")?
+        let bad = "namespace lsp_probe\n\npub fn main() -> u8 { \"bad\" }\n"
+        let fixed = "namespace lsp_probe\n\npub fn main() -> u8 { 0 }\n"
+        std.sys.Fs.make_dir_all(dir.join("src")?)?
+        std.sys.write_text(dir.join("package.blood")?, r#"Package { name: "lsp_probe", src: "src", entry: "lsp_probe.main" }"#)?
+        std.sys.write_text(path, bad)?
+        let pid = lsp_test_live(executable, folder, path, bad, fixed)?
+        assert (try std.sys.Process.kill(pid, 0)).is_err()
+    }
+}
+
+priv fn lsp_test_live(executable: str, folder: str, path: str, bad: str, fixed: str) -> u64 needs { std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let l = Lsp.start([executable.clone(), "lsp", "--stdio"], folder)?
+    defer l.stop()
+    let pid = l.child.pid().to_u64()
+    l.opened(path, "blood", bad)
+    let ready = false
+    let diagnosed = false
+    let cleared = false
+    let deadline = std.sys.Clock.now().saturating_add(12_000_000_000)
+    let news: Vec<LspNews> = []
+    while std.sys.Clock.now() < deadline && !cleared {
+        l.pump(mut news)
+        for n in news {
+            match n {
+                .Ready => { ready = true },
+                .Problems { path: got, list } => {
+                    if got != path { continue }
+                    if diagnosed && list.is_empty() { cleared = true }
+                    for p in list {
+                        if p.level == .Error && p.row == 2 && p.path == path && !p.text.is_empty() && !diagnosed {
+                            diagnosed = true
+                            l.changed(path, fixed)
+                        }
+                    }
+                },
+                .Ended => std.r#test.fail_msg("Blood LSP ended before the test completed"),
+                _ => (),
+            }
+        }
+        news.clear()
+        std.time.sleep(std.time.millis(5))
+    }
+    assert ready
+    assert diagnosed
+    assert cleared
+    l.closed(path)
+    l.pump(mut news)
+    pid
+}
+
+@target(os: "macos", os: "linux")
+test "LSP waits for initialization and uses the selected encoding on the wire" {
+    provide { std.sys.Host } {
+        lsp_test_encoding("utf-8", 7)?
+        lsp_test_encoding("utf-16", 4)?
+        lsp_test_encoding("", 4)?
+    }
+}
+
+priv fn lsp_test_encoding(encoding: str, expected: u64) needs { std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let l = Lsp.start(["/bin/cat"], "/")?
+    defer l.stop()
+    let path = "/a b+#.blood"
+    let news: Vec<LspNews> = []
+    l.opened(path, "blood", "aé🙂z")
+    let _ = l.complete(path, 0, 7)
+    let id = l.complete(path, 0, 7)
+    lsp_write(mut l)?
+    let init = lsp_test_echo(mut l)?
+    assert lsp_test_method(init)? == "initialize"
+    assert init.contains(r#""positionEncodings":["utf-8","utf-16"]"#)
+    lsp_write(mut l)?
+    assert lsp_test_echo(mut l)? == ""
+    let caps = if encoding.is_empty() { "{}" } else { "{\"positionEncoding\":${std.json.encode(encoding)}}" }
+    let reply = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":$caps}}"
+    lsp_receive(mut l, std.bytes.of_str(reply), mut news)
+    assert news.len() == 1 && news[0] is .Ready
+    lsp_write(mut l)?
+    assert lsp_test_method(lsp_test_echo(mut l)?)? == "initialized"
+    lsp_write(mut l)?
+    let opened = lsp_test_echo(mut l)?
+    assert lsp_test_method(opened)? == "textDocument/didOpen"
+    assert opened.contains("file:///a%20b+%23.blood")
+    lsp_write(mut l)?
+    let request = lsp_test_echo(mut l)?
+    let msg = std.json.Cursor.new(std.bytes.of_str(request))
+    assert msg.field("id")?.as_u64()? == id
+    assert msg.field("method")?.as_str()? == "textDocument/completion"
+    assert msg.field("params")?.field("position")?.field("character")?.as_u64()? == expected
+    let places = l.define(path, 0, 7)
+    let reply_base = "{\"jsonrpc\":\"2.0\",\"id\":$places,\"result\":{\"uri\":\"file:///a%20b+%23.blood\",\"range\":{\"start\":{\"line\":0,\"character\":$expected}}}}"
+    lsp_receive(mut l, std.bytes.of_str(reply_base), mut news)
+    let .Places { id: got, list } = news[1] else { std.r#test.fail_msg("expected definition places"); return }
+    assert got == places && list.len() == 1
+    assert list[0].path == path && list[0].row == 0 && list[0].col == 7
+}
+
+priv fn lsp_test_echo(mut l: Lsp) -> str fails { std.sys.IoError } {
+    let input = LspFrames { bytes: std.bytes.Bytes.new(), at: 0, length: .None }
+    for _ in 0..4 {
+        let n = l.child.read_stdout_within(mut input.bytes, 50_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return "",
+            e => fail e,
+        }
+        if n == 0 { return "" }
+        let frame = lsp_frame(mut input)
+        if !(frame is .Waiting) { return lsp_test_body(move frame) }
+    }
+    ""
+}
+
+priv fn lsp_test_method(message: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(std.bytes.of_str(message)).field("method")?.as_str()?
+}
+
+@target(os: "macos", os: "linux")
+test "LSP answers server requests and ignores responses superseded by edits and newer calls" {
+    provide { std.sys.Host } {
+        let l = Lsp.start(["/bin/cat"], "/")?
+        defer l.stop()
+        let news: Vec<LspNews> = []
+        lsp_receive(mut l, std.bytes.of_str(r#"{"id":1,"result":{"capabilities":{}}}"#), mut news)
+        lsp_receive(mut l, std.bytes.of_str(r#"{"id":"config-1","method":"workspace/configuration","params":{"items":[{"section":"x"},{}]}}"#), mut news)
+        lsp_receive(mut l, std.bytes.of_str(r#"{"id":18,"method":"client/registerCapability","params":{"registrations":[]}}"#), mut news)
+        lsp_write(mut l)?
+        assert lsp_test_method(lsp_test_echo(mut l)?)? == "initialize"
+        lsp_write(mut l)?
+        assert lsp_test_method(lsp_test_echo(mut l)?)? == "initialized"
+        lsp_write(mut l)?
+        assert lsp_test_echo(mut l)? == r#"{"jsonrpc":"2.0","id":"config-1","result":[null,null]}"#
+        lsp_write(mut l)?
+        assert lsp_test_echo(mut l)? == r#"{"jsonrpc":"2.0","id":18,"result":null}"#
+        l.opened("/file", "blood", "one")
+        let old = l.hover("/file", 0, 0)
+        let stale = l.hover("/file", 0, 0)
+        l.changed("/file", "two")
+        let fresh = l.hover("/file", 0, 0)
+        for id in [old, stale, fresh] {
+            lsp_receive(mut l, std.bytes.of_str("{\"id\":$id,\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"docs\"}}}"), mut news)
+        }
+        assert news.len() == 2
+        let .Hover { id, text } = news[1] else { std.r#test.fail_msg("expected hover text"); return }
+        assert id == fresh && text == "docs"
+    }
+}

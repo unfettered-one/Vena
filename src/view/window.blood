@@ -1,0 +1,70 @@
+/// Draws the window. The parts are in the files next to this one.
+namespace vena.app
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let size = v.vp()
+    let lay = s.lay(ui.Size { w: size.w, h: size.h })
+    let root = v.style(ui.Style { bg: .Some(rgb(BACK)), clip_children: true })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("body", ui.Box { h: .Fixed(size.h - STATUS_H) }) { mut v =>
+            if s.side_on { side(s, mut v, lay) }
+            v.col("main", ui.Box { w: .Fixed(lay.main_w), h: .Fill }) { mut v =>
+                tabs(s, mut v, lay)
+                if s.find.on { finder(s, mut v) }
+                if s.at < s.docs.len() { text(s, mut v, s.docs[s.at], s.pane_in(lay)) } else { welcome(s, mut v, lay) }
+                if s.term_on { dock(s, mut v, lay) }
+            }
+        }
+        v.col("foot", ui.Box { h: .Fill, justify: .End }) { mut v => status(s, mut v) }
+        if s.list is .Some(list) { chooser(s, mut v, list, size.w) }
+        if s.leave is .Some(leave) { question(s, mut v, leave, size.w) }
+    }
+    if s.list is .None && s.leave is .None { shortcuts(s, mut v) }
+}
+
+/// A box over the window blocks the keys that are declared outside it, so an open box declares them itself.
+priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Escape)
+    if s.leave is .Some(_) {
+        v.key(.Enter, ui.Mods {}, .Answer(.Save))
+        return
+    }
+    if s.list is .Some(_) {
+        v.key(.Up, ui.Mods {}, .Mark(false))
+        v.key(.Down, ui.Mods {}, .Mark(true))
+        v.key(.Enter, ui.Mods {}, .Picked)
+    }
+    let cmd = ui.Mods { cmd: true }
+    let more = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 'p' }, cmd, .Do(.GoFile))
+    v.key(.Char { ch: 'o' }, cmd, .Do(.OpenFile))
+    v.key(.Char { ch: 'n' }, cmd, .Do(.NewFile))
+    v.key(.Char { ch: 's' }, cmd, .Do(.Save))
+    v.key(.Char { ch: 'w' }, cmd, .Do(.CloseTab))
+    v.key(.Char { ch: 'f' }, cmd, .Do(.Find))
+    v.key(.Char { ch: 'g' }, cmd, .Next(true))
+    v.key(.Char { ch: 'l' }, cmd, .Do(.GoLine))
+    v.key(.Char { ch: 'i' }, cmd, .Do(.Describe))
+    v.key(.Char { ch: 'b' }, cmd, .Do(.ToggleSide))
+    v.key(.Char { ch: 'j' }, cmd, .Do(.ToggleTerm))
+    v.key(.Char { ch: '`' }, ui.Mods { ctrl: vena.MAC, cmd: !vena.MAC }, .Do(.ToggleTerm))
+    v.key(.F { n: 12 }, ui.Mods {}, .Do(.Define))
+    v.key(.F { n: 8 }, ui.Mods {}, .Do(.NextProblem))
+    // With Shift, a letter comes as a capital or as a small one, depending on the system.
+    v.key(.Char { ch: 'p' }, more, .List(.Commands))
+    v.key(.Char { ch: 'P' }, more, .List(.Commands))
+    v.key(.Char { ch: 'o' }, more, .Do(.OpenFolder))
+    v.key(.Char { ch: 'O' }, more, .Do(.OpenFolder))
+    v.key(.Char { ch: 's' }, more, .Do(.SaveAs))
+    v.key(.Char { ch: 'S' }, more, .Do(.SaveAs))
+    v.key(.Char { ch: 'f' }, more, .Do(.Search))
+    v.key(.Char { ch: 'F' }, more, .Do(.Search))
+    v.key(.Char { ch: 'g' }, more, .Next(false))
+    v.key(.Char { ch: 'G' }, more, .Next(false))
+    v.key(.Char { ch: 'j' }, more, .Do(.NewTerm))
+    v.key(.Char { ch: 'J' }, more, .Do(.NewTerm))
+    v.key(.Char { ch: ']' }, more, .Do(.NextTab))
+    v.key(.Char { ch: '}' }, more, .Do(.NextTab))
+    v.key(.Char { ch: '[' }, more, .Do(.LastTab))
+    v.key(.Char { ch: '{' }, more, .Do(.LastTab))
+}

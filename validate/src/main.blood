@@ -1,0 +1,64 @@
+/// Runs every check and says which ones fail. `--code` leaves out the ones that open the app.
+namespace vena_validate
+
+struct Report { passed: u64 = 0, failed: Vec<str> = [] }
+
+fn Report.add(mut r: Report, name: str, ok: bool, why: str = "") needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${if ok { "ok  " } else { "FAIL" }}  $name")
+    if ok { r.passed += 1; return }
+    if !why.is_empty() { std.sys.Stdio.eprintln(why) }
+    r.failed.push(name.clone())
+}
+
+/// The end of a long output, where the reason is.
+fn tail(text: str) -> str {
+    let lines = text.trim().lines()
+    let out: Vec<str> = []
+    for i in lines.len().saturating_sub(25)..lines.len() { out.push("      ${lines[i]}") }
+    std.text.join(out, "\n")
+}
+
+/// Runs a command, and gives what it wrote if it failed.
+fn run(words: Vec<str>, cwd: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(words)
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 900_000_000_000
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => return .Err("${output.stdout}\n${output.stderr}")
+        std.sys.IoError { .. } => return .Err("${cmd.program} couldn't be run, or took over 15 minutes")
+    }
+    .Ok("${out.stdout}\n${out.stderr}")
+}
+
+fn Report.runs(mut r: Report, name: str, words: Vec<str>, cwd: str) -> bool needs { std.sys.Stdio, std.sys.Process } {
+    match run(words, cwd) {
+        .Ok(_) => { r.add(name, true); true }
+        .Err(why) => { r.add(name, false, tail(why)); false }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let root = if std.sys.Fs.exists("tools/bundle-mac.sh") catch { std.sys.IoError { .. } => false } { "." } else { ".." }
+        let code_only = std.sys.Env.arg(0) == .Some("--code")
+        let r = Report {}
+        let _ = r.runs("code compiles", ["blood", "check"], root)
+        let _ = r.runs("lint", ["blood", "lint"], root)
+        let _ = r.runs("tests", ["/usr/bin/env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "vena.*"], root)
+        let _ = r.runs("benchmark summarizer compiles", ["blood", "check"], "$root/bench")
+        std.sys.Fs.make_dir_all("$root/build") catch { std.sys.IoError { .. } => r.add("build folder", false) }
+        let built = r.runs("release build", ["blood", "build", "--strip-blame", "-o", "build/vena"], root)
+        if std.os.target() is .MacOs {
+            let bundled = built && r.runs("app bundle", ["tools/bundle-mac.sh", "build/vena"], root)
+            if bundled && !code_only {
+                provide { MacKeys } { app_checks(mut r, "$root/build/Vena.app/Contents/MacOS/Vena") }
+            }
+        }
+        if code_only || !(std.os.target() is .MacOs) { std.sys.Stdio.eprintln("----  the running app wasn't checked") }
+        std.sys.Stdio.eprintln("\n${r.passed} passed, ${r.failed.len()} failed")
+        for name in r.failed { std.sys.Stdio.eprintln("  $name") }
+        if r.failed.is_empty() { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,190 @@
+namespace vena
+
+priv fn term_event(kind: ui.InputKind, mods: ui.Mods = ui.Mods {}, x: f32 = 0.0, y: f32 = 0.0) -> ui.InputEvent {
+    ui.InputEvent { kind: kind.clone(), mods, x, y, rect: ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 450.0 }, time_ns: 0 }
+}
+
+test "terminal text, chords and shortcuts are routed separately" {
+    let m = ui.terminal.CellMetrics.default_mono()
+    let size = vt.GridSize.new(24, 80)
+    let scroll: (f32, f32) = (0.0, 0.0)
+    let mac = std.os.target() is .MacOs
+    let ctrl = if mac { ui.Mods { ctrl: true } } else { ui.Mods { cmd: true } }
+    let shortcut = ui.Mods { cmd: true, shift: !mac }
+    let super_key = if mac { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } }
+    let c = ui.InputKind.Key { key: .Char { ch: 99 }, repeat: false }
+    let text = term_input(term_event(.Text { text: "É" }, ui.Mods { shift: true }), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll)
+    assert text is .Some(ui.terminal.PaneInput.Commit { text: "É", .. })
+    assert term_input(term_event(c), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll).is_none()
+    let interrupt = term_input(term_event(c, ctrl), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll)
+    assert interrupt is .Some(ui.terminal.PaneInput.Key(k)) && k.key == vt.Key.Char(99) && k.mods.ctrl
+    assert term_input(term_event(c, shortcut), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.Copy)
+    let find = ui.InputKind.Key { key: .Char { ch: 102 }, repeat: false }
+    assert term_input(term_event(find, shortcut), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.OpenFind)
+    let paste = ui.InputKind.Key { key: .Char { ch: 118 }, repeat: false }
+    assert term_input(term_event(paste, shortcut), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.Paste(""))
+    let backtick = ui.InputKind.Key { key: .Char { ch: 96 }, repeat: false }
+    assert term_input(term_event(backtick, ctrl), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll).is_none()
+    let save = ui.InputKind.Key { key: .Char { ch: 115 }, repeat: false }
+    assert term_input(term_event(save, super_key), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll).is_none()
+    let alt_shift = term_input(term_event(c, ui.Mods { opt: true, shift: true }), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll)
+    assert alt_shift is .Some(ui.terminal.PaneInput.Key(k)) && k.mods.alt && k.mods.shift
+    let release = term_input(term_event(.KeyUp { key: .Up }), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll)
+    assert release is .Some(ui.terminal.PaneInput.Key(k)) && k.key == vt.Key.Up && k.action == vt.KeyAction.Release
+}
+
+test "terminal pointer gestures and fractional scrolling preserve position and direction" {
+    let m = ui.terminal.CellMetrics.default_mono()
+    let size = vt.GridSize.new(24, 80)
+    let scroll: (f32, f32) = (0.0, 0.0)
+    let down = term_event(.Down { button: .Right, clicks: 2 }, ui.Mods { shift: true }, 29.0, 28.0)
+    assert term_input(down, m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.PointerDown { button: .Right, col: 2, row: 1, clicks: .Double, mods, .. }) && mods.shift
+    let drag = term_event(.Move, ui.Mods {}, -40.0, 600.0)
+    assert term_input(drag, m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.PointerMove { col: 0, row: 23, .. })
+    let up = term_event(.Up { button: .Right }, ui.Mods {}, 29.0, 28.0)
+    assert term_input(up, m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.PointerUp { button: .Right, .. })
+    let wheel = term_event(.Wheel { dx: 0.0, dy: 9.0, precise: true }, ui.Mods {}, 29.0, 28.0)
+    assert term_input(wheel, m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll).is_none()
+    assert term_input(wheel, m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.Scroll { delta_lines: -1, col: 2, row: 1, .. })
+    let preedit = term_event(.Composing { text: "é", caret: 2 })
+    assert term_input(preedit, m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.Preedit { text: "é", cursor: 2 })
+    assert term_input(term_event(.Focus), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.Focus(true))
+    assert term_input(term_event(.Blur), m, size, ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut scroll) is .Some(ui.terminal.PaneInput.Focus(false))
+}
+
+priv fn term_send_line(mut t: Term, text: str) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    t.input(.Commit { text: text.clone(), composed: true }, now)
+    let key = term_event(.Key { key: .Enter, repeat: false })
+    if term_input(key, t.pane.metrics, t.pane.term.size(), ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut t.scroll) is .Some(input) {
+        t.input(input, now)
+    }
+}
+
+priv fn term_visible(t: Term) -> Vec<str> {
+    let lines: Vec<str> = []
+    for row in t.pane.snap.rows {
+        let line = ""
+        for run in row.runs { line.push(run.text) }
+        lines.push(line)
+    }
+    lines
+}
+
+priv fn term_wait(mut s: Shells, mut t: Term, prefix: str) -> Option<str> needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 15_000_000_000u64 {
+        let _ = s.pump(mut t, std.sys.Clock.now())
+        if prefix.is_empty() && t.ended { return .Some("") }
+        if !prefix.is_empty() {
+            for line in term_visible(t) {
+                if line.starts_with(prefix) { return .Some(line.clone()) }
+            }
+        }
+        if t.ended { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    .None
+}
+
+priv fn term_pid(line: Option<str>, prefix: str) -> u64 {
+    let .Some(s) = line else { return 0 }
+    std.num.parse_u64(s[prefix.len()..s.len()].trim()) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow => 0,
+    }
+}
+
+priv fn term_reaped(pid: u64) -> bool needs { std.sys.Process } {
+    if pid == 0 { return false }
+    std.sys.Process.kill(pid, 0) catch { std.os.Errno { code } => { return code == std.os.ESRCH } }
+    false
+}
+
+priv fn term_wait_reaped(mut s: Shells, mut t: Term, pid: u64) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Process } {
+    if pid == 0 { return false }
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 15_000_000_000u64 {
+        let _ = s.pump(mut t, std.sys.Clock.now())
+        if term_reaped(pid) { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+test "real PTY evaluates shell commands, resizes, interrupts sleep and reaps on exit" {
+    if !(std.os.target() is .MacOs | .Linux) { return }
+    provide { pty.PtySys, std.os.Libc, std.sys.Env.Test, std.sys.Clock.Live, std.sys.SystemProcess } {
+        std.sys.Env.TestControl.set("SHELL", "/bin/sh")
+        let m = ui.terminal.CellMetrics.default_mono()
+        let t = Term.of(1, 800.0, 450.0, m, 14.0)
+        let s = Shells.new()
+        let started = s.start(t, "/")
+        let has_fd = s.fds().len() == 1
+        term_send_line(mut t, r#"stty -echo; echo SHELL_PID:$$; echo $((40+2))"#)
+        let pid = term_pid(term_wait(mut s, mut t, "SHELL_PID:"), "SHELL_PID:")
+        let arithmetic = term_wait(mut s, mut t, "42")
+
+        let now = std.sys.Clock.now()
+        t.resize(m.pad_x * 2.0 + m.cell_w * 70.5, m.pad_y * 2.0 + m.cell_h * 18.5, now)
+        let _ = s.pump(mut t, now + 60_000_000u64)
+        term_send_line(mut t, "printf '\\n'; stty size")
+        let resized = term_wait(mut s, mut t, "18 70")
+        t.input(.Paste(""), std.sys.Clock.now())
+        term_send_line(mut t, "printf '\\033]0;vena-shell\\007\\007'")
+        term_send_line(mut t, r#"sh -c 'printf "\nSLEEP_PID:%s\n" "$$"; exec sleep 30'"#)
+        let sleep_pid = term_pid(term_wait(mut s, mut t, "SLEEP_PID:"), "SLEEP_PID:")
+        let sleep_was_running = sleep_pid != 0 && !term_reaped(sleep_pid)
+        let ctrl = if std.os.target() is .MacOs { ui.Mods { ctrl: true } } else { ui.Mods { cmd: true } }
+        if term_input(term_event(.Key { key: .Char { ch: 99 }, repeat: false }, ctrl), m, t.pane.term.size(), ui.terminal.InputContext { overlay_open: false, has_selection: false }, mut t.scroll) is .Some(input) {
+            t.input(input, std.sys.Clock.now())
+        }
+        // A terminal interrupt may flush any bytes queued alongside Ctrl-C.
+        let interrupted = term_wait_reaped(mut s, mut t, sleep_pid)
+        term_send_line(mut t, "exit")
+        let ended = term_wait(mut s, mut t, "").is_some()
+        let no_fds = s.fds().is_empty()
+        Shells.close(move s)
+
+        assert started && has_fd
+        assert arithmetic is .Some("42")
+        assert resized is .Some("18 70")
+        assert t.title == "vena-shell"
+        let bell = false
+        let paste = false
+        for action in t.actions {
+            match action {
+                .Bell => { bell = true }
+                .RequestPaste => { paste = true }
+                _ => {}
+            }
+        }
+        assert bell && paste
+        assert sleep_was_running && interrupted
+        assert ended && t.ended && no_fds
+        assert term_reaped(pid) && term_reaped(sleep_pid)
+    }
+}
+
+test "terminal stop and close reap their respective shells" {
+    if !(std.os.target() is .MacOs | .Linux) { return }
+    provide { pty.PtySys, std.os.Libc, std.sys.Env.Test, std.sys.Clock.Live, std.sys.SystemProcess } {
+        std.sys.Env.TestControl.set("SHELL", "/bin/sh")
+        let m = ui.terminal.CellMetrics.default_mono()
+        let a = Term.of(1, 800.0, 450.0, m, 14.0)
+        let b = Term.of(2, 800.0, 450.0, m, 14.0)
+        let s = Shells.new()
+        let both_started = s.start(a, "/") && s.start(b, "/") && s.start(a, "/")
+        let two_fds = s.fds().len() == 2
+        term_send_line(mut a, r#"echo PID:$$"#)
+        term_send_line(mut b, r#"echo PID:$$"#)
+        let a_pid = term_pid(term_wait(mut s, mut a, "PID:"), "PID:")
+        let b_pid = term_pid(term_wait(mut s, mut b, "PID:"), "PID:")
+        s.stop(a.id)
+        s.stop(a.id)
+        let only_b = s.fds().len() == 1 && term_reaped(a_pid) && !term_reaped(b_pid)
+        Shells.close(move s)
+        assert both_started && two_fds && only_b
+        assert a_pid != b_pid && term_reaped(b_pid)
+    }
+}

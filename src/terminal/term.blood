@@ -1,0 +1,252 @@
+namespace vena
+
+pub struct Term {
+    id: u64
+    pane: ui.terminal.PaneState
+    title: str
+    actions: Vec<ui.terminal.PaneAction>
+    ended: bool
+    w: f32
+    h: f32
+    scroll: (f32, f32)
+    priv pending: Vec<ui.terminal.PaneAction>
+}
+
+pub fn Term.of(id: u64, w: f32, h: f32, metrics: ui.terminal.CellMetrics, size: f32) -> Term {
+    let grid = metrics.grid_for(w, h)
+    let pane = ui.terminal.PaneState.new(grid.rows, grid.cols, .Dark)
+    pane.set_custom_theme(ui.terminal.Theme { bg: vt.Rgb { r: 26, g: 22, b: 22 }, ..ui.terminal.Theme.dark() }, .Dark)
+    pane.set_metrics(metrics, size)
+    pane.set_option_as_alt(.Both)
+    let t = Term { id, pane: move pane, title: "Terminal", actions: [], ended: false, w, h, scroll: (0.0, 0.0), pending: [] }
+    t.resize(w, h, 0)
+    t
+}
+
+pub fn Term.resize(mut t: Term, w: f32, h: f32, now_ns: u64) {
+    t.w = w
+    t.h = h
+    t.input(.Resize { width_pt: w, height_pt: h }, now_ns)
+}
+
+pub fn Term.input(mut t: Term, e: ui.terminal.PaneInput, now_ns: u64) {
+    t.pane.handle_input(e, now_ns, mut t.pending)
+}
+
+priv fn term_button(button: ui.Button) -> vt.MouseButton {
+    match button {
+        .Left => .Left
+        .Right => .Right
+        .Middle => .Middle
+    }
+}
+
+priv fn term_key_code(key: ui.KeyIn) -> i32 {
+    match key {
+        .Tab => ui.engine.HOST_KEY_TAB
+        .Enter => ui.engine.HOST_KEY_ENTER
+        .Escape => ui.engine.HOST_KEY_ESCAPE
+        .Backspace => ui.engine.HOST_KEY_BACKSPACE
+        .Space => ui.engine.HOST_KEY_SPACE
+        .Insert => ui.engine.HOST_KEY_INSERT
+        .Delete => ui.engine.HOST_KEY_DELETE
+        .Home => ui.engine.HOST_KEY_HOME
+        .End => ui.engine.HOST_KEY_END
+        .PageUp => ui.engine.HOST_KEY_PAGE_UP
+        .PageDown => ui.engine.HOST_KEY_PAGE_DOWN
+        .Left => ui.engine.HOST_KEY_LEFT
+        .Right => ui.engine.HOST_KEY_RIGHT
+        .Up => ui.engine.HOST_KEY_UP
+        .Down => ui.engine.HOST_KEY_DOWN
+        .F { n } => if n >= 1u8 && n <= 12u8 { ui.engine.HOST_KEY_F1 + n.to_i32() - 1 } else { 0 }
+        .Char { ch } => if ch <= 0x10FFFFu32 { ch.to_i32() } else { 0 }
+        .Hotkey { .. } => 0
+    }
+}
+
+priv fn term_key_input(key: ui.KeyIn, action: vt.KeyAction, mods: vt.KeyMods, context: ui.terminal.InputContext) -> Option<ui.terminal.PaneInput> {
+    let code = term_key_code(key)
+    if mods.ctrl && code == 96 { return .None }
+    if ui.terminal.shortcut_from_host(code, mods, context) is .Some(shortcut) {
+        if action is .Release || (action is .Repeat && shortcut is ui.terminal.PaneInput.CloseOverlay) { return .None }
+        return .Some(move shortcut)
+    }
+    if mods.super_key { return .None }
+    let chord = mods.ctrl || mods.alt
+    if key is ui.KeyIn.Char { .. } && !chord && !(action is .Release) { return .None }
+    let .Some(vt_key) = ui.terminal.key_from_host(code, mods) else { return .None }
+    let text = if key is .Space && !chord && !(action is .Release) { " " } else { "" }
+    .Some(ui.terminal.PaneInput.Key(vt.KeyEvent {
+        key: vt_key, mods, action, text: move text, shifted_key: .None, base_layout_key: .None,
+    }))
+}
+
+priv fn term_scroll_lines(dy: f32, precise: bool, metrics: ui.terminal.CellMetrics, mut remainder: f32) -> i64 {
+    if !std.f32.is_finite(dy) { return 0 }
+    let cell_h = if std.f32.is_finite(metrics.cell_h) && metrics.cell_h >= 1.0 { metrics.cell_h } else { ui.terminal.CellMetrics.default_mono().cell_h }
+    let lines = if precise { -dy / cell_h } else { -dy / 40.0 * 3.0 }
+    let carried = if std.f32.is_finite(remainder) { remainder } else { 0.0 }
+    let total = std.num.clamp(carried + lines, -1000.0, 1000.0)
+    let whole = std.f32.trunc(total)
+    remainder = total - whole
+    whole.to_i64()
+}
+
+/// `scroll` holds the precise and discrete wheel remainders for this pane.
+pub fn term_input(e: ui.InputEvent, metrics: ui.terminal.CellMetrics, size: vt.GridSize, context: ui.terminal.InputContext, mut scroll: (f32, f32)) -> Option<ui.terminal.PaneInput> {
+    let mods = ui.terminal.mods_from_host(ui.engine.mac_mod_bits(e.mods))
+    let x_pt = e.x
+    let y_pt = e.y
+    let (col, row) = metrics.hit_cell(x_pt, y_pt, size)
+    match e.kind {
+        .Key { key, repeat } => term_key_input(key, if repeat { .Repeat } else { .Press }, mods, context)
+        .KeyUp { key } => term_key_input(key, .Release, mods, context)
+        .Text { text } => if mods.ctrl || mods.alt || mods.super_key { .None } else {
+            .Some(ui.terminal.PaneInput.Commit { text: text.clone(), composed: false })
+        }
+        .Composing { text, caret } => .Some(ui.terminal.PaneInput.Preedit { text: text.clone(), cursor: caret })
+        .Focus => .Some(ui.terminal.PaneInput.Focus(true))
+        .Blur => {
+            scroll = (0.0, 0.0)
+            .Some(ui.terminal.PaneInput.Focus(false))
+        }
+        .Down { button, clicks } => .Some(ui.terminal.PaneInput.PointerDown {
+            button: term_button(button), col, row, x_pt, y_pt, mods,
+            clicks: if clicks >= 3u32 { .Triple } else if clicks == 2u32 { .Double } else { .Single },
+        })
+        .Move => .Some(ui.terminal.PaneInput.PointerMove { col, row, x_pt, y_pt, mods })
+        .Up { button } => .Some(ui.terminal.PaneInput.PointerUp { button: term_button(button), col, row, x_pt, y_pt, mods })
+        .Wheel { dy, precise, .. } => {
+            let delta_lines = if precise { term_scroll_lines(dy, true, metrics, mut scroll.0) } else { term_scroll_lines(dy, false, metrics, mut scroll.1) }
+            if delta_lines == 0 { .None } else { .Some(ui.terminal.PaneInput.Scroll { delta_lines, mods, col, row, x_pt, y_pt }) }
+        }
+        _ => .None
+    }
+}
+
+pub fn shell() -> (str, Vec<str>) needs { std.sys.Env } {
+    if std.os.target() is .Windows { return ("powershell.exe", []) }
+    let program = std.sys.Env.var("SHELL") ?? "/bin/sh"
+    (if program.is_empty() { "/bin/sh" } else { move program }, if std.os.target() is .MacOs { ["-l"] } else { [] })
+}
+
+priv struct TermSession {
+    id: u64
+    local: ui.terminal.LocalSession
+}
+
+pub struct Shells {
+    priv sessions: Vec<TermSession>
+    priv rx: std.bytes.Bytes
+}
+
+pub fn Shells.new() -> Shells {
+    Shells { sessions: [], rx: std.bytes.Bytes.new() }
+}
+
+priv fn term_session_index(s: Shells, id: u64) -> Option<u64> {
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Shells.start(mut s: Shells, t: Term, folder: str) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Env } {
+    if term_session_index(s, t.id).is_some() { return true }
+    let (program, args) = shell()
+    let local = ui.terminal.LocalSession.spawn(program, args, folder, t.pane.term.size()) catch {
+        std.sys.IoError { .. } => { return false }
+    }
+    s.sessions.push(TermSession { id: t.id, local: move local })
+    true
+}
+
+priv fn term_dispatch(mut s: Shells, mut t: Term, slot: Option<u64>) needs { pty.PtySys, std.os.Libc } {
+    let pending = std.mem.take(mut t.pending)
+    for action in move pending {
+        match move action {
+            .SendBytes(bytes) => {
+                if slot is .Some(i) {
+                    s.sessions[i].local.enqueue_write(bytes.view_of()) catch { std.sys.IoError { .. } => t.actions.push(.Bell) }
+                }
+            }
+            .ResizePty { size, pixels } => {
+                if slot is .Some(i) {
+                    s.sessions[i].local.resize(size, pixels) catch { std.sys.IoError { .. } => t.actions.push(.Bell) }
+                }
+            }
+            .TitleChanged(title) => { t.title = move title }
+            .CopyText(text) => { t.actions.push(.CopyText(move text)) }
+            .OpenLink(target) => { t.actions.push(.OpenLink(move target)) }
+            .RequestPaste => { t.actions.push(.RequestPaste) }
+            .Bell => { t.actions.push(.Bell) }
+            .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => {}
+        }
+    }
+    if slot is .Some(i) {
+        let _ = s.sessions[i].local.flush_tx() catch {
+            std.sys.IoError { .. } => {
+                s.sessions[i].local.clear_tx()
+                t.actions.push(.Bell)
+                0u64
+            }
+        }
+    }
+}
+
+pub fn Shells.pump(mut s: Shells, mut t: Term, now_ns: u64) -> bool needs { pty.PtySys, std.os.Libc } {
+    let was_ended = t.ended
+    if term_session_index(s, t.id) is .Some(i) {
+        term_dispatch(mut s, mut t, .Some(i))
+        let eof = false
+        s.rx.clear()
+        // Each poll appends at most 64 KiB, even if a previous poll was short.
+        for _ in 0..4u64 {
+            let result = s.sessions[i].local.poll_read(mut s.rx) catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
+            match result {
+                .Ready(_) => {}
+                .Pending => break
+                .Eof => {
+                    eof = true
+                    break
+                }
+            }
+        }
+        if !s.rx.is_empty() { t.pane.feed_deferred(s.rx.view_of(), now_ns, mut t.pending) }
+        t.pane.tick(now_ns, mut t.pending)
+        if eof {
+            s.stop(t.id)
+        } else {
+            term_dispatch(mut s, mut t, .Some(i))
+        }
+        t.ended = eof
+    } else {
+        t.pane.tick(now_ns, mut t.pending)
+        t.ended = true
+    }
+    if t.ended { term_dispatch(mut s, mut t, .None) }
+    std.mem.replace(mut t.pane.dirty, false) || was_ended != t.ended
+}
+
+pub fn Shells.fds(s: Shells) -> Vec<i32> {
+    let fds: Vec<i32> = []
+    for entry in s.sessions {
+        if entry.local.wait_handle().as_raw_fd() is .Some(fd) { fds.push(fd) }
+    }
+    fds
+}
+
+pub fn Shells.stop(mut s: Shells, id: u64) needs { pty.PtySys, std.os.Libc } {
+    let .Some(i) = term_session_index(s, id) else { return }
+    let entry = s.sessions.swap_remove(i) catch { NotFound => { return } }
+    let TermSession { local, .. } = move entry
+    let _ = ui.terminal.LocalSession.kill_and_close(move local)
+}
+
+pub fn Shells.close(move s: Shells) needs { pty.PtySys, std.os.Libc } {
+    let Shells { sessions, .. } = move s
+    for entry in move sessions {
+        let TermSession { local, .. } = move entry
+        let _ = ui.terminal.LocalSession.kill_and_close(move local)
+    }
+}

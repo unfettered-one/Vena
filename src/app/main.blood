@@ -1,0 +1,164 @@
+/// Runs the window, and everything that needs more than its state: the clipboard, dialogs and shells.
+namespace vena.app
+
+/// How long the window sleeps when nothing happens.
+priv const REST_MS: u64 = 1000
+/// A dialog of another program, and a shell on Windows, can't wake the window. It looks at them this often.
+priv const LOOK_MS: u64 = 15
+
+priv fn measure(mut s: App, w: ui.Window) needs { ui.WindowHost } {
+    let ten = w.measure_text("MMMMMMMMMM", FONT, ui.FACE_MONO, "")
+    if !(ten > 20.0) { return }
+    s.cw = ten / 10.0
+    s.metrics = ui.terminal.CellMetrics { cell_w: s.cw, ..s.metrics }
+    let .Some(f) = w.font_metrics(FONT, ui.FACE_MONO) else { return }
+    s.metrics = ui.terminal.CellMetrics { cell_h: std.f32.round(f.line_h() * 1.15), ascent: f.ascent, descent: f.descent, ..s.metrics }
+}
+
+/// Does what the shells asked of the window.
+priv fn serve(mut s: App, host: u64) needs { ui.WindowHost } {
+    for t in mut s.terms {
+        let asked = std.mem.take(mut t.actions)
+        for a in move asked {
+            match move a {
+                .CopyText(text) => { let _ = ui.engine.host_clipboard_write(host, text) }
+                .RequestPaste => t.input(.Paste(ui.engine.host_clipboard_read(host) ?? ""), s.now)
+                .OpenLink(.Url(url)) => s.link = .Some(url.clone())
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Opens a page in the browser. The address is one argument, and only web addresses are allowed.
+priv fn browse(mut s: App, url: str) needs { std.sys.Process } {
+    if !(url.starts_with("https://") || url.starts_with("http://")) { return }
+    let words: Vec<str> = match std.os.target() {
+        .MacOs => ["/usr/bin/open", url.clone()]
+        .Windows => ["C:\\Windows\\System32\\rundll32.exe", "url.dll,FileProtocolHandler", url.clone()]
+        _ => ["xdg-open", url.clone()]
+    }
+    let _ = std.sys.Process.run(std.sys.argv_command(words)) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.say("The browser couldn't be opened"); return } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost } {
+        let s = App {}
+        let home = vena.session_path()
+        let first: Option<str> = std.sys.Env.arg(0)
+        if first is .Some(arg) {
+            let path = std.sys.Fs.resolve(arg) catch { std.sys.IoError { .. } => arg.clone() }
+            let folder: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(path)
+            if folder is .Ok(_) { s.open_folder(path) } else { let _ = s.open_path(path) }
+        } else { s.restore(vena.Session.load(home)) }
+        s.keep = false
+
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let spec = ui.app.WindowSpec {
+            kind: .Standard { initial_size: s.win, min: .Some(ui.Size { w: 720.0, h: 420.0 }) }
+            capacity: 4096
+        }
+        let shells = vena.Shells.new()
+        defer vena.Shells.close(move shells)
+        let picker: Option<vena.Picker> = .None
+        defer if move picker is .Some(p) { vena.Picker.drop(move p) }
+        let servers = Servers.new()
+        defer Servers.close(move servers)
+        let git: Option<vena.GitAsk> = .None
+        defer if move git is .Some(g) { vena.GitAsk.drop(move g) }
+        let asked: vena.Ask = .Folder
+        let running = true
+        let started = false
+        // A shell did something, so the next look at the folder asks git too.
+        let typed = false
+        let looked: u64 = 0
+        while running {
+            let host = r.window_handle(ui.app.MAIN)
+            let busy = !s.index.done || (!s.seek.is_empty() && !s.search.done)
+            let looks = picker is .Some(_) || git is .Some(_) || (!s.terms.is_empty() && std.os.target() is .Windows)
+            r.set_idle_wait_ms(if busy { 0 } else if looks { LOOK_MS } else { servers.rest_ms(s.now, REST_MS) })
+            let fds = shells.fds()
+            let title = if s.at < s.docs.len() { "${s.docs[s.at].name} - Vena" } else { "Vena" }
+            running = r.next(
+                mut s,
+                { _s, mut sh =>
+                    sh.window_with(ui.app.MAIN, title, spec)
+                    sh.on_quit(.Quit)
+                    sh.at("start", 0, .Start)
+                    sh.every("beat", std.time.millis(1000), .Beat)
+                    for fd in fds { sh.fd(fd, .TermWake) }
+                },
+                { _w, s, mut v => draw(s, mut v) },
+                { mut s, move msg, mut cmds => s.update(move msg, mut cmds) },
+            )
+            s.now = r.now_ns()
+            if r.window(ui.app.MAIN) is .Some(info) { s.win = ui.Size { w: info.w, h: info.h } }
+            if !started {
+                started = true
+                let _ = r.with_window(ui.app.MAIN, { mut w => measure(mut s, w) })
+                r.invalidate(ui.app.MAIN)
+            }
+            if std.mem.replace(mut s.copied, .None) is .Some(text) { let _ = ui.engine.host_clipboard_write(host, text) }
+            if s.pasting { s.paste(ui.engine.host_clipboard_read(host) ?? ""); r.invalidate(ui.app.MAIN) }
+
+            for id in std.mem.take(mut s.gone) { shells.stop(id) }
+            for id in std.mem.take(mut s.fresh) {
+                for t in mut s.terms { if t.id == id && !shells.start(t, s.folder) { t.ended = true; s.note = "The shell couldn't be started"; s.note_left = 6 } }
+            }
+            for t in mut s.terms { if shells.pump(mut t, s.now) { typed = true; r.invalidate(ui.app.MAIN) } }
+            serve(mut s, host)
+            let over: Option<u64> = .None
+            for i in 0..s.terms.len() { if s.terms[i].ended { over = .Some(i) } }
+            if over is .Some(i) {
+                let _ = r.send(mut s, ui.app.MAIN, .TermClose(i), { mut s, move m, mut cmds => s.update(move m, mut cmds) })
+                r.invalidate(ui.app.MAIN)
+            }
+            if std.mem.replace(mut s.link, .None) is .Some(url) { browse(mut s, url) }
+
+            if s.ask is .Some(ask) && picker is .None {
+                s.ask = .None
+                asked = ask
+                let opened: Option<vena.Picker> = try vena.Picker.open(ask, s.folder)
+                if move opened is .Some(p) { if std.mem.replace(mut picker, .Some(move p)) is .Some(old) { vena.Picker.drop(move old) } }
+            }
+            if std.mem.replace(mut picker, .None) is .Some(p) {
+                let open = move p
+                if open.pump() {
+                    let path = vena.Picker.finish(move open)
+                    let _ = r.send(mut s, ui.app.MAIN, .Nothing, { mut s, move _m, mut cmds => s.chosen(asked, path, mut cmds) })
+                    r.invalidate(ui.app.MAIN)
+                } else if std.mem.replace(mut picker, .Some(move open)) is .Some(old) { vena.Picker.drop(move old) }
+            }
+
+            if servers.step(mut s) { r.invalidate(ui.app.MAIN) }
+            if std.mem.replace(mut git, .None) is .Some(g) {
+                let open = move g
+                if open.pump() {
+                    s.tint(vena.GitAsk.finish(move open) ?? vena.Git { marks: Map.new() })
+                    r.invalidate(ui.app.MAIN)
+                } else if std.mem.replace(mut git, .Some(move open)) is .Some(old) { vena.GitAsk.drop(move old) }
+            } else if !s.folder.is_empty() && (s.git_old || (typed && s.now > looked + 2_000_000_000)) {
+                s.git_old = false
+                typed = false
+                looked = s.now
+                let made: Option<vena.GitAsk> = try vena.GitAsk.start(s.folder)
+                if move made is .Some(g) { if std.mem.replace(mut git, .Some(move g)) is .Some(old) { vena.GitAsk.drop(move old) } }
+            }
+
+            if !s.index.done {
+                s.index.step(40)
+                if s.list is .Some(_) { s.fill(); r.invalidate(ui.app.MAIN) }
+            }
+            if !s.seek.is_empty() && !s.search.done {
+                s.search.step(s.index.files, 4_000_000)
+                if s.search.done && !s.index.done { s.search.done = false }
+                r.invalidate(ui.app.MAIN)
+            }
+            s.settle()
+            if s.keep { s.keep = false; s.session().store(home) }
+        }
+        s.session().store(home)
+    }
+    0
+}

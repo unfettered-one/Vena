@@ -1,0 +1,111 @@
+/// The commands that menus and shortcuts run.
+namespace vena.app
+
+@derive(Copy, Eq)
+pub enum Command {
+    OpenFolder, OpenFile, NewFile, NewFolder, Save, SaveAs, SaveAll, CloseTab, Undo, Redo, Find, Search, GoFile, GoLine
+    Comment, NextTab, LastTab, Define, Describe, NextProblem, ToggleSide, ToggleTerm, NewTerm, Quit
+}
+
+pub const COMMANDS: [(Command, str, str); 24] = [
+    (.GoFile, "Go to file", "P"), (.OpenFolder, "Open folder...", "⇧O"), (.OpenFile, "Open file...", "O")
+    (.NewFile, "New file", "N"), (.NewFolder, "New folder", ""), (.Save, "Save", "S"), (.SaveAs, "Save as...", "⇧S")
+    (.SaveAll, "Save all", ""), (.CloseTab, "Close tab", "W"), (.Undo, "Undo", "Z"), (.Redo, "Redo", "⇧Z")
+    (.Find, "Find and replace in file", "F"), (.Search, "Search in folder", "⇧F"), (.GoLine, "Go to line...", "L")
+    (.Comment, "Toggle line comment", "/"), (.NextTab, "Next tab", "⇧]"), (.LastTab, "Previous tab", "⇧[")
+    (.Define, "Go to definition", "F12"), (.Describe, "Describe symbol", "I"), (.NextProblem, "Next problem", "F8")
+    (.ToggleSide, "Show or hide the sidebar", "B"), (.ToggleTerm, "Show or hide the terminal", "J")
+    (.NewTerm, "New terminal", "⇧J"), (.Quit, "Quit Vena", "Q")
+]
+
+/// The commands whose names hold what is typed.
+pub fn App.commands(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let want = std.text.ascii_lower_str(s.query.trim())
+    for i in 0..COMMANDS.len() {
+        if std.text.ascii_lower_str(COMMANDS[i].1).contains(want) { out.push(i) }
+    }
+    out
+}
+
+fn App.new_term(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let lay = s.lay(s.win)
+    let id = s.next_term
+    s.next_term += 1
+    s.terms.push(vena.Term.of(id, lay.main_w, s.term_h - BAR_H, s.metrics, FONT))
+    s.fresh.push(id)
+    s.term_at = s.terms.len() - 1
+    s.term_on = true
+    s.keep = true
+    cmds.focus(term_id())
+}
+
+pub fn App.drop_term(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.terms.len() { return }
+    s.gone.push(s.terms[i].id)
+    let _ = s.terms.remove(i) catch { NotFound { .. } => return }
+    if s.term_at > i || s.term_at >= s.terms.len() { s.term_at = if s.term_at == 0 { 0 } else { s.term_at - 1 } }
+    if s.terms.is_empty() { s.term_on = false; cmds.focus(code_id()) } else { cmds.focus(term_id()) }
+}
+
+fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match c {
+        .OpenFolder => s.ask = .Some(.Folder)
+        .OpenFile => s.ask = .Some(.File)
+        .NewFile => { s.blank(); cmds.focus(code_id()) }
+        .NewFolder => {
+            if s.folder.is_empty() { s.ask = .Some(.Folder); return }
+            s.side = .Files
+            s.side_on = true
+            s.making = .Some(("", true))
+            cmds.focus(make_id())
+        }
+        .Save => { let _ = s.save(s.at) }
+        .SaveAs => if s.at < s.docs.len() { s.ask = .Some(.SaveAs) }
+        .SaveAll => for i in 0..s.docs.len() { if s.docs[i].dirty() && !s.save(i) { return } }
+        .CloseTab => if s.at < s.docs.len() { s.part(.Tab(s.at), mut cmds) }
+        .Undo => s.act(.Undo)
+        .Redo => s.act(.Redo)
+        .Comment => s.act(.Comment)
+        .Find => {
+            if s.at >= s.docs.len() { return }
+            let picked = s.docs[s.at].code.selected()
+            if !picked.is_empty() && picked.len() < 200 && !picked.contains("\n") { s.find.needle = move picked }
+            s.find.on = true
+            s.refind()
+            cmds.focus(find_id())
+        }
+        .Search => { s.side = .Search; s.side_on = true; cmds.focus(seek_id()) }
+        .GoFile => s.raise(.Files, mut cmds)
+        .GoLine => if s.at < s.docs.len() { s.raise(.Line, mut cmds) }
+        .NextTab | .LastTab => {
+            let n = s.docs.len()
+            if n < 2 { return }
+            s.show(if c is .NextTab { (s.at + 1) % n } else { (s.at + n - 1) % n })
+            cmds.focus(code_id())
+        }
+        .Define => if s.at < s.docs.len() { s.want = .Some(.Define) }
+        .Describe => if s.at < s.docs.len() { s.want = .Some(.Describe) }
+        .NextProblem => s.next_problem()
+        .ToggleSide => s.side_on = !s.side_on
+        .ToggleTerm => {
+            if s.term_on { s.term_on = false; cmds.focus(code_id()) }
+            else if s.terms.is_empty() { s.new_term(mut cmds) }
+            else { s.term_on = true; cmds.focus(term_id()) }
+            s.keep = true
+        }
+        .NewTerm => s.new_term(mut cmds)
+        .Quit => s.part(.App, mut cmds)
+    }
+}
+
+fn App.make(mut s: App) needs { std.sys.Fs } {
+    let .Some((name, folder)) = std.mem.replace(mut s.making, .None) else { return }
+    let name = name.trim().clone()
+    if name.is_empty() { return }
+    let path = vena.join(s.folder, name)
+    if !(if folder { vena.make_folder(path) } else { vena.make_file(path) }) { s.say("$name couldn't be made. It may already be there."); return }
+    let _ = s.tree.refresh()
+    let _ = s.tree.reveal(path)
+    if !folder { let _ = s.open_path(path) }
+}

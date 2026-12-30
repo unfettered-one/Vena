@@ -1,0 +1,127 @@
+namespace vena
+
+@derive(Copy, Eq)
+pub enum Ask { Folder, File, SaveAs }
+
+pub linear struct Picker {
+    priv child: std.sys.IoChild
+    priv out: std.bytes.Bytes
+    priv eof: bool = false
+    priv failed: bool = false
+}
+
+priv const pick_max_output: u64 = 131_072
+
+priv fn pick_words(os: std.os.Os, ask: Ask, folder: str) -> Vec<str> {
+    match os {
+        .MacOs => {
+            let action = match ask {
+                .Folder => "choose folder"
+                .File => "choose file"
+                .SaveAs => "choose file name"
+            }
+            let script = """
+                on run argv
+                    if item 1 of argv is not "" then
+                        set startFolder to POSIX file (item 1 of argv) as alias
+                        return POSIX path of ($action default location startFolder)
+                    end if
+                    return POSIX path of ($action)
+                end run
+                """
+            ["/usr/bin/osascript", "-e", script, "--", folder.clone()]
+        }
+        .Windows => {
+            let (dialog, start, chosen) = match ask {
+                .Folder => ("FolderBrowserDialog", "SelectedPath", "SelectedPath")
+                .File => ("OpenFileDialog", "InitialDirectory", "FileName")
+                .SaveAs => ("SaveFileDialog", "InitialDirectory", "FileName")
+            }
+            // PowerShell parses -Command as source, and -EncodedCommand requires UTF-16LE.
+            let arg = std.enc.base64_str(std.bytes.of_str(folder), .Standard)
+            let script = r"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; "
+            script.push(r"$d = New-Object Windows.Forms.")
+            script.push("$dialog; ")
+            script.push(r"$d.")
+            script.push("$start = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$arg')); ")
+            script.push(r"$top = New-Object Windows.Forms.Form -Property @{ TopMost = $true }; if ($d.ShowDialog($top) -eq 'OK') { [Console]::WriteLine($d.")
+            script.push("$chosen) }")
+            let utf16le = std.bytes.Bytes.new()
+            for unit in std.utf16.utf8_to_utf16(script) { utf16le.push_u16_le(unit) }
+            ["powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", std.enc.base64_str(utf16le, .Standard)]
+        }
+        _ => {
+            let words: Vec<str> = ["zenity", "--file-selection"]
+            match ask {
+                .Folder => words.push("--directory")
+                .File => ()
+                .SaveAs => words.push("--save")
+            }
+            if !folder.is_empty() {
+                let suffix = if folder.ends_with("/") { "" } else { "/" }
+                words.push("--filename=$folder$suffix")
+            }
+            words
+        }
+    }
+}
+
+pub fn Picker.open(ask: Ask, folder: str) -> Picker needs { std.sys.Process } fails { std.sys.IoError } {
+    pick_spawn(pick_words(std.os.target(), ask, folder))?
+}
+
+priv fn pick_spawn(move words: Vec<str>) -> Picker needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    Picker { child: move child, out: std.bytes.Bytes.new() }
+}
+
+pub fn Picker.pump(mut p: Picker) -> bool {
+    if p.failed { return true }
+    if !p.eof {
+        let n = p.child.read_stdout_within(mut p.out, 0) catch {
+            std.sys.IoError { kind, .. } => {
+                p.failed = kind != .TimedOut && kind != .WouldBlock
+                return p.failed
+            }
+        }
+        if p.out.len() > pick_max_output { p.failed = true; return true }
+        p.eof = n == 0
+    }
+    if !p.eof { return false }
+    let exit = p.child.try_wait() catch { std.sys.IoError { .. } => { p.failed = true; return true } }
+    exit.is_some()
+}
+
+priv fn pick_path(out: [u8], exit: std.sys.Exit, os: std.os.Os) -> Option<str> {
+    if !(exit is .Code { code: 0 }) { return .None }
+    let end = out.len()
+    if end > 0 && out[end - 1] == '\n' {
+        end -= 1
+        if os == .Windows && end > 0 && out[end - 1] == '\r' { end -= 1 }
+    }
+    if end == 0 || std.bytes.find_byte_opt(out, 0).is_some() { return .None }
+    try std.text.from_utf8_slice(out[0..end])
+}
+
+pub fn Picker.finish(move p: Picker) -> Option<str> needs { std.sys.Process } {
+    let Picker { child, out, eof, failed } = move p
+    if failed { std.sys.IoChild.abort(move child); return .None }
+    if !eof {
+        while true {
+            let n = child.read_stdout_some(mut out) catch {
+                std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); return .None }
+            }
+            if out.len() > pick_max_output { std.sys.IoChild.abort(move child); return .None }
+            if n == 0 { break }
+        }
+    }
+    let exit = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => return .None }
+    pick_path(out, exit, std.os.target())
+}
+
+pub fn Picker.drop(move p: Picker) needs { std.sys.Process } {
+    let Picker { child, .. } = move p
+    std.sys.IoChild.abort(move child)
+}

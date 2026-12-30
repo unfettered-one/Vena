@@ -1,0 +1,152 @@
+namespace vena
+
+@derive(Copy, Eq) pub enum Mark { Changed, Added, Deleted, Conflict, Untracked }
+
+pub struct Git {
+    pub branch: str = ""
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub marks: Map<str, Mark>
+    pub root: str = ""
+}
+
+priv fn git_parse_bytes(out: [u8]) -> Git {
+    let g = Git { marks: Map.new() }
+    let at: u64 = 0
+    while at < out.len() {
+        let end = std.bytes.find_byte(out, at, out.len(), 0)
+        if end == out.len() { break }
+        let record = out[at..end]
+        at = end + 1
+        // A rename's original path is a separate field and can look like a record.
+        if record.len() >= 2 && record[0] == '2' && record[1] == ' ' {
+            let source_end = std.bytes.find_byte(out, at, out.len(), 0)
+            if source_end == out.len() { break }
+            at = source_end + 1
+        }
+        let text: Option<str> = try std.text.from_utf8_slice(record)
+        if text is .Some(s) { git_record(mut g, s) }
+    }
+    g
+}
+
+priv fn git_record(mut g: Git, s: str) {
+    let head: Option<str> = try std.text.strip_prefix(s, "# branch.head ")
+    if head is .Some(branch) {
+        g.branch = branch
+        return
+    }
+    let ab: Option<str> = try std.text.strip_prefix(s, "# branch.ab +")
+    if ab is .Some(ab) {
+        let counts: Option<std.text.Pair> = try std.text.split_once(ab, " -")
+        if counts is .Some(c) {
+            g.ahead = std.num.parse_u64(c.before) ?? 0
+            g.behind = std.num.parse_u64(c.after) ?? 0
+        }
+        return
+    }
+    if s.starts_with("? ") {
+        if s.len() > 2 { g.marks.insert(s[2..].clone(), .Untracked) }
+        return
+    }
+    let fields: u64 = if s.starts_with("1 ") { 9 }
+        else if s.starts_with("2 ") { 10 }
+        else if s.starts_with("u ") { 11 }
+        else { return }
+    let parts = std.text.splitn(s, " ", fields)
+    if parts.len() != fields || parts[1].len() != 2 || parts[fields - 1].is_empty() { return }
+    let xy = parts[1]
+    let mark: Mark = if fields == 11 { .Conflict }
+        else if xy.contains("D") { .Deleted }
+        else if xy.contains("A") { .Added }
+        else { .Changed }
+    g.marks.insert(parts[fields - 1].clone(), mark)
+}
+
+@derive(Copy, Eq) priv enum GitRead { Reading, Waiting, Ready, Failed }
+
+priv linear struct GitProbe {
+    child: std.sys.IoChild
+    out: std.bytes.Bytes
+    state: GitRead = .Reading
+}
+
+pub linear struct GitAsk { root: GitProbe, status: GitProbe }
+
+priv fn git_spawn(words: Vec<str>) -> GitProbe needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false
+    })?
+    GitProbe { child: move child, out: std.bytes.Bytes.new() }
+}
+
+pub fn GitAsk.start(folder: str) -> GitAsk needs { std.sys.Process } fails { std.sys.IoError } {
+    let root = git_spawn(["git", "-C", folder.clone(), "rev-parse", "--show-toplevel"])?
+    errdefer git_abort(move root)
+    let status = git_spawn(["git", "--no-optional-locks", "-C", folder.clone(), "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"])?
+    GitAsk { root: move root, status: move status }
+}
+
+priv fn git_pump(mut p: GitProbe) {
+    if p.state == .Reading {
+        for _ in 0..16 {
+            let read = try p.child.read_stdout_within(mut p.out, 0)
+            match read {
+                .Ok(n) => if n == 0 { p.state = .Waiting; break }
+                .Err(e) => {
+                    if e.kind != .TimedOut && e.kind != .WouldBlock { p.state = .Failed }
+                    return
+                }
+            }
+        }
+    }
+    if p.state != .Waiting { return }
+    let exit = try p.child.try_wait()
+    match exit {
+        .Ok(.None) => {}
+        .Ok(.Some(.Code { code: 0 })) => { p.state = .Ready }
+        _ => { p.state = .Failed }
+    }
+}
+
+pub fn GitAsk.pump(mut g: GitAsk) -> bool {
+    git_pump(mut g.root)
+    git_pump(mut g.status)
+    g.root.state == .Failed || g.status.state == .Failed || (g.root.state == .Ready && g.status.state == .Ready)
+}
+
+priv fn git_abort(move p: GitProbe) needs { std.sys.Process } {
+    let GitProbe { child, .. } = move p
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn git_close(move p: GitProbe) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    let GitProbe { child, out, .. } = move p
+    let exit: Option<std.sys.Exit> = try std.sys.IoChild.close_exit(move child)
+    if exit is .Some(.Code { code: 0 }) { .Some(out) } else { .None }
+}
+
+pub fn GitAsk.finish(move g: GitAsk) -> Option<Git> needs { std.sys.Process } {
+    if g.root.state != .Ready || g.status.state != .Ready {
+        GitAsk.drop(move g)
+        return .None
+    }
+    let GitAsk { root, status } = move g
+    let root_out = git_close(move root)
+    let status_out = git_close(move status)
+    let .Some(root_out) = root_out else { return .None }
+    let .Some(status_out) = status_out else { return .None }
+    let text: Option<str> = try root_out.to_str()
+    let .Some(s) = text else { return .None }
+    let root_path = std.text.strip_suffix(s, "\n") ?? s.clone()
+    if root_path.is_empty() { return .None }
+    let result = git_parse_bytes(status_out)
+    result.root = root_path
+    .Some(result)
+}
+
+pub fn GitAsk.drop(move g: GitAsk) needs { std.sys.Process } {
+    let GitAsk { root, status } = move g
+    git_abort(move root)
+    git_abort(move status)
+}

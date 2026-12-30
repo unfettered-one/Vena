@@ -1,0 +1,159 @@
+/// Keeps language servers in step with the open files, and passes on what they say.
+namespace vena.app
+
+/// A burst of typing goes to the server as one change.
+priv const HOLD_NS: u64 = 120_000_000
+priv const TALK_NS: u64 = 5_000_000_000
+
+priv linear struct Server { name: str, lsp: vena.Lsp, sent: Map<str, u64>, saved: Map<str, u64> }
+
+pub linear struct Servers {
+    list: Vec<Server>
+    folder: str
+    /// Servers that aren't installed, or that stopped. They aren't tried again for this folder.
+    lost: Vec<str>
+    seen: Map<str, (u64, u64)>
+    talked: u64
+    held: bool
+}
+
+pub fn Servers.new() -> Servers {
+    Servers { list: Vec.new_linear<Server>(), folder: "", lost: [], seen: Map.new(), talked: 0, held: false }
+}
+
+/// How long the window may sleep. A server can't wake it.
+pub fn Servers.rest_ms(x: Servers, now: u64, most: u64) -> u64 {
+    if x.list.len() == 0 { return most }
+    if x.held || now < x.talked + TALK_NS { 15 } else { std.num.min(most, 250) }
+}
+
+priv fn Servers.find(x: Servers, name: str) -> Option<u64> {
+    for i in 0..x.list.len() { if x.list[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// An app that is started from the desktop gets a short `PATH`, so the usual places are searched too.
+priv fn tool_words(words: [str]) -> Option<Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    let windows = std.os.target() is .Windows
+    let home = std.sys.Env.var(if windows { "USERPROFILE" } else { "HOME" }) ?? ""
+    let path = std.sys.Env.var("PATH") ?? ""
+    let dirs = path.split(if windows { ";" } else { ":" })
+    for d in [".blood/bin", ".cargo/bin", ".local/bin", "go/bin"] { dirs.push(vena.join(home, d)) }
+    if !windows { for d in ["/opt/homebrew/bin", "/usr/local/bin"] { dirs.push(d.clone()) } }
+    let ends: Vec<str> = if windows { [".exe", ".cmd"] } else { [""] }
+    for d in dirs {
+        if d.is_empty() { continue }
+        for end in ends {
+            let full = vena.join(d, "${words[0]}$end")
+            if !(std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }) { continue }
+            // A server that is a script needs its interpreter on the PATH as well.
+            let out: Vec<str> = if windows { [move full] } else { ["/usr/bin/env", "PATH=${std.text.join(dirs, ":")}", move full] }
+            for w in words[1..words.len] { out.push(w.clone()) }
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+priv fn Servers.halt(mut x: Servers) needs { std.sys.Process } {
+    let old = std.mem.replace(mut x.list, Vec.new_linear<Server>())
+    std.Vec.drain_with(move old, { move v =>
+        let Server { lsp, .. } = move v
+        vena.Lsp.stop(move lsp)
+    })
+    x.lost.clear()
+    x.seen = Map.new()
+}
+
+pub fn Servers.close(move x: Servers) needs { std.sys.Process } {
+    x.halt()
+    let Servers { list, .. } = move x
+    std.Vec.drain_with(move list, { move v =>
+        let Server { lsp, .. } = move v
+        vena.Lsp.stop(move lsp)
+    })
+}
+
+/// Sends what changed and takes what came. Returns whether the window has something new to show.
+pub fn Servers.step(mut x: Servers, mut s: App) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if x.folder != s.folder {
+        x.halt()
+        x.folder = s.folder.clone()
+        s.problems = Map.new()
+    }
+    x.held = false
+    for i in 0..s.docs.len() {
+        let d = s.docs[i]
+        if d.path.is_empty() || d.code.text.len() > 4_000_000 { continue }
+        let .Some(words) = vena.server_for(d.code.lang) else { continue }
+        let name = words[0].clone()
+        if x.lost.contains(name) { continue }
+        if x.find(name) is .None {
+            let folder = if s.folder.is_empty() { vena.dir(d.path) } else { s.folder.clone() }
+            let full = tool_words(words)
+            let made: Option<vena.Lsp> = if full is .Some(w) { try vena.Lsp.start(w, folder) } else { .None }
+            if move made is .Some(lsp) { x.list.push_linear(Server { name: name.clone(), lsp: move lsp, sent: Map.new(), saved: Map.new() }) }
+            else { x.lost.push(name.clone()); continue }
+            x.talked = s.now
+        }
+        let .Some(k) = x.find(name) else { continue }
+        let rev = d.code.revision
+        let sent = x.list[k].sent.lookup(d.path)
+        if sent is .None {
+            x.list[k].lsp.opened(d.path, d.code.lang, d.code.text)
+            x.list[k].sent.insert(d.path.clone(), rev)
+            x.list[k].saved.insert(d.path.clone(), d.saved)
+            x.talked = s.now
+        } else if sent != .Some(rev) {
+            let (last, at) = x.seen.lookup(d.path) ?? (std.u64.MAX, 0)
+            if last != rev { x.seen.insert(d.path.clone(), (rev, s.now)) }
+            let since = if last == rev { at } else { s.now }
+            if s.want is .None && s.now < since + HOLD_NS { x.held = true; continue }
+            x.list[k].lsp.changed(d.path, d.code.text)
+            x.list[k].sent.insert(d.path.clone(), rev)
+            x.talked = s.now
+        }
+        if x.list[k].saved.lookup(d.path) != .Some(d.saved) {
+            x.list[k].lsp.saved(d.path)
+            x.list[k].saved.insert(d.path.clone(), d.saved)
+            x.talked = s.now
+        }
+        if i == s.at && s.want is .Some(want) {
+            let row = d.code.row_of(d.code.caret)
+            let col = d.code.caret - d.code.line(row).0
+            match want {
+                .Items => s.wait_items = x.list[k].lsp.complete(d.path, row, col)
+                .Describe => s.wait_text = x.list[k].lsp.hover(d.path, row, col)
+                .Define => s.wait_place = x.list[k].lsp.define(d.path, row, col)
+            }
+            x.talked = s.now
+        }
+    }
+    s.want = .None
+
+    let news: Vec<vena.LspNews> = []
+    for k in 0..x.list.len() {
+        let gone: Vec<str> = []
+        for path in x.list[k].sent.keys_view() {
+            let open = false
+            for d in s.docs { if d.path == path { open = true } }
+            if !open { gone.push(path.clone()) }
+        }
+        for path in gone {
+            x.list[k].lsp.closed(path)
+            let _ = x.list[k].sent.remove(path)
+            let _ = s.problems.remove(path)
+        }
+        let before = news.len()
+        x.list[k].lsp.pump(mut news)
+        for n in before..news.len() {
+            if news[n] is .Ended {
+                x.lost.push(x.list[k].name.clone())
+                s.say("${x.list[k].name} stopped")
+            }
+        }
+    }
+    let any = !news.is_empty()
+    for n in move news { s.hear(move n) }
+    any
+}

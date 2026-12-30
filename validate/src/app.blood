@@ -1,0 +1,151 @@
+/// Uses the real app as a person would, and looks at the files and processes it leaves.
+namespace vena_validate
+
+const SOURCE: str = "namespace demo\n\npub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n\npub fn main() -> u8 { 0 }\n"
+
+fn wait(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+fn read(path: str) -> str needs { std.sys.Fs } {
+    // A file that is not there yet holds nothing.
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// Waits until a file holds a text.
+fn holds(path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..100 {
+        if read(path).contains(text) { return true }
+        wait(100)
+    }
+    false
+}
+
+fn alive(pid: u64) -> bool needs { std.sys.Process } {
+    std.sys.Process.kill(pid, 0) catch { std.os.Errno { .. } => return false }
+    true
+}
+
+fn children(pid: u64) -> Vec<u64> needs { std.sys.Process } {
+    let out: Vec<u64> = []
+    let .Ok(list) = run(["/usr/bin/pgrep", "-P", "$pid"], ".") else { return out }
+    for line in list.lines() {
+        let id = std.num.parse_u64(line.trim()) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        out.push(id)
+    }
+    out
+}
+
+/// Whether a process has a child whose command holds a text.
+fn has_child(pid: u64, text: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..50 {
+        for c in children(pid) {
+            if run(["/bin/ps", "-o", "command=", "-p", "$c"], ".") is .Ok(line) && line.contains(text) { return true }
+        }
+        wait(100)
+    }
+    false
+}
+
+struct Spot { app: str, home: str, folder: str, file: str }
+
+fn Spot.start(p: Spot, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    // `env` turns into the app, so this child is the app itself.
+    let words: Vec<str> = ["/usr/bin/env", "VENA_HOME=${p.home}", p.app.clone()]
+    for a in args { words.push(a.clone()) }
+    let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false
+    })?
+    wait(3000)
+    child
+}
+
+/// Whether the app ends by itself within a few seconds.
+fn ends(mut c: std.sys.IoChild) -> bool {
+    let exit: Option<Option<std.sys.Exit>> = try c.wait_within(8_000_000_000)
+    exit is .Some(.Some(_))
+}
+
+fn app_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Vena opens now and types by itself for about a minute. Please leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-validate") catch { std.sys.IoError { .. } => { r.add("temporary folder", false); return } }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    let p = Spot { app: app.clone(), home: "$at/home", folder: "$at/demo", file: "$at/demo/src/main.blood" }
+    first_use(mut r, p) catch { std.sys.IoError { .. } => r.add("the app starts", false) }
+    second_use(mut r, p) catch { std.sys.IoError { .. } => r.add("the app starts again", false) }
+}
+
+fn first_use(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${p.folder}/src")?
+    std.sys.write_text(p.file, SOURCE)?
+    std.sys.write_text("${p.folder}/package.blood", "Package {\n    name: \"demo\"\n    src: \"src\"\n    entry: \"demo.main\"\n}\n")?
+    let c = p.start([p.folder.clone()])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("the app starts", alive(pid))
+
+    press(pid, KEY_P, CMD)
+    types(pid, "main")
+    press(pid, KEY_RETURN)
+    wait(400)
+    press(pid, KEY_DOWN, CMD)
+    types(pid, "pub fn two() -> i64 { add(1, 1) }")
+    press(pid, KEY_S, CMD)
+    let typed = "pub fn two() -> i64 { add(1, 1) }"
+    let saved = holds(p.file, typed)
+    r.add("go to a file, type and save", saved, "      If no key arrived, allow your terminal under System Settings > Privacy & Security > Accessibility.")
+    if !saved { return }
+
+    r.add("the language server runs", has_child(pid, "lsp"))
+    for _ in 0..11 { press(pid, KEY_LEFT) }
+    press(pid, KEY_F12)
+    // The answer takes as long as the server needs to read the package.
+    wait(4000)
+    types(pid, "zz")
+    press(pid, KEY_S, CMD)
+    let there = false
+    for _ in 0..30 {
+        let lines = read(p.file).lines()
+        there = lines.len() > 2 && lines[2].contains("zz")
+        if there { break }
+        wait(100)
+    }
+    r.add("go to definition", there)
+    press(pid, KEY_Z, CMD)
+    press(pid, KEY_S, CMD)
+    wait(500)
+    r.add("undo", !read(p.file).contains("zz") && read(p.file).contains(typed))
+
+    press(pid, KEY_J, CMD)
+    wait(1500)
+    types(pid, "echo $((40+2)) > made.txt")
+    press(pid, KEY_RETURN)
+    r.add("the terminal runs a command in the folder", holds("${p.folder}/made.txt", "42"))
+    press(pid, KEY_J, CMD)
+    wait(300)
+
+    types(pid, "unsaved")
+    press(pid, KEY_Q, CMD)
+    wait(1000)
+    r.add("quitting with an unsaved file asks first", alive(pid) && !read(p.file).contains("unsaved"))
+    press(pid, KEY_ESCAPE)
+    press(pid, KEY_Z, CMD)
+    let helpers = children(pid)
+    press(pid, KEY_Q, CMD)
+    r.add("quitting", ends(mut c))
+    wait(500)
+    let left: u64 = 0
+    for h in helpers { if alive(h) { left += 1 } }
+    r.add("no shell or server is left behind", helpers.len() > 0 && left == 0)
+}
+
+fn second_use(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = p.start([])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    press(pid, KEY_DOWN, CMD)
+    types(pid, "// again")
+    press(pid, KEY_S, CMD)
+    r.add("the next start brings back the folder and file", holds(p.file, "// again"))
+    press(pid, KEY_Q, CMD)
+    r.add("quitting again", ends(mut c))
+}

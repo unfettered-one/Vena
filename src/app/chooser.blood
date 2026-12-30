@@ -1,0 +1,52 @@
+/// The list for files, commands and lines.
+namespace vena.app
+
+priv const FOUND_MAX: u64 = 60
+
+/// Fills the list for what is typed over it.
+pub fn App.fill(mut s: App) {
+    if s.list == .Some(.Files) { s.found = s.index.rank(s.query, s.recent, FOUND_MAX) }
+    let n = s.choices()
+    if s.mark >= n { s.mark = if n == 0 { 0 } else { n - 1 } }
+}
+
+pub fn App.choices(s: App) -> u64 {
+    match s.list {
+        .Some(.Files) => s.found.len()
+        .Some(.Commands) => s.commands().len()
+        _ => 0
+    }
+}
+
+fn App.raise(mut s: App, list: List, mut cmds: ui.Cmds<Msg>) {
+    s.list = .Some(list)
+    s.query = ""
+    s.mark = 0
+    s.fill()
+    cmds.focus(query_id())
+}
+
+fn App.jump(mut s: App, row: u64, col: u64) {
+    if s.at >= s.docs.len() { return }
+    let p = s.pane()
+    s.docs[s.at].code.act(.GoTo { row, col }, p)
+}
+
+fn App.take(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(list) = s.list else { return }
+    s.list = .None
+    cmds.focus(code_id())
+    match list {
+        .Files => if i < s.found.len() { let _ = s.open_path(vena.join(s.folder, s.found[i])) }
+        .Commands => {
+            let all = s.commands()
+            if i < all.len() { s.run(COMMANDS[all[i]].0, mut cmds) }
+        }
+        .Line => {
+            let parts = s.query.trim().split(":")
+            let row = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => return }
+            let col = if parts.len() > 1 { std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => 1 } } else { 1 }
+            s.jump(std.num.max(row, 1) - 1, std.num.max(col, 1) - 1)
+        }
+    }
+}

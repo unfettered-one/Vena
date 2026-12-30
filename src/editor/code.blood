@@ -1,0 +1,786 @@
+/// Offsets are bytes. A row is a line, and a column is one character's width.
+namespace vena
+
+pub const MAC: bool = std.os.target() == .MacOs
+
+pub const LINE_H: f32 = 20.0
+pub const GUTTER: f32 = 56.0
+pub const PAD: f32 = 6.0
+priv const CODE_UNDO_BYTES: u64 = 33_554_432
+priv const CODE_LEX_ROWS: u64 = 64
+priv const CODE_PAIR_BYTES: u64 = 100_000
+
+@derive(Copy, Eq)
+priv enum CodeTyping { None, Typed, Erased }
+
+@derive(Copy)
+priv struct CodePosition { caret: u64, anchor: u64, version: u64 }
+priv struct CodeDelta { at: u64, after: u64, old: str, new: str }
+priv struct CodeStep { changes: Vec<CodeDelta>, before: CodePosition, after: CodePosition, bytes: u64 }
+
+pub struct Code {
+    text: str = ""
+    lang: str = ""
+    /// Where each line starts.
+    starts: Vec<u64> = [0]
+    /// The width of the widest line.
+    cols: u64 = 0
+    priv ascii: bool = true
+    caret: u64 = 0
+    anchor: u64 = 0
+    top: f32 = 0.0
+    left: f32 = 0.0
+    focused: bool = false
+    pressed: bool = false
+    version: u64 = 0
+    revision: u64 = 0
+    tab: str = "    "
+    priv typing: CodeTyping = .None
+    priv undo: std.VecDeque<CodeStep> = std.VecDeque.new()
+    priv redo: Vec<CodeStep> = []
+    priv undo_bytes: u64 = 0
+    priv lex_lang: str = ""
+    priv lexers: Vec<syntax.Lexer> = []
+}
+
+/// What a pane can be asked to do. Rows and columns come from the pointer and may be out of range.
+pub enum Act {
+    Press { row: f32, col: f32, clicks: u32, extend: bool }
+    Drag { row: f32, col: f32 }
+    Release
+    Wheel { dx: f32, dy: f32 }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Insert { text: str }
+    Paste { text: str }
+    Focus { on: bool }
+    Undo
+    Redo
+    SelectAll
+    Cut
+    Comment
+    Indent
+    Outdent
+    MoveLine { down: bool }
+    CopyLine { down: bool }
+    Select { from: u64, to: u64 }
+    GoTo { row: u64, col: u64 }
+}
+
+/// The size of a pane and of one character in it, in points.
+@derive(Copy, Eq)
+pub struct Pane { w: f32 = 400.0, h: f32 = 300.0, cw: f32 = 7.8 }
+
+pub fn Code.of(text: str, lang: str) -> Code {
+    let c = Code { text: text.clone(), lang: lang.clone(), ascii: code_simple(text) }
+    let at = std.text.find_byte_in(text, 0, text.len(), '\n')
+    while at < text.len() {
+        c.starts.push(at + 1)
+        at = std.text.find_byte_in(text, at + 1, text.len(), '\n')
+    }
+    let spaces: u64 = 4
+    for row in 0..c.starts.len() {
+        let (a, b) = c.line(row)
+        c.cols = std.num.max(c.cols, if c.ascii { b - a } else { code_text_cols(text[a..b]) })
+        let end = code_indent_end(text, a, b)
+        if end == a || end == b || c.tab == "\t" { continue }
+        if text.byte(a) == '\t' { c.tab = "\t" }
+        else if end - a >= 2 && (end - a) % 4 == 2 && !text[a..end].contains("\t") { spaces = 2 }
+    }
+    if c.tab != "\t" && spaces == 2 { c.tab = "  " }
+    c
+}
+
+priv fn code_simple(s: str) -> bool { std.text.is_ascii(s) && !s.contains("\t") }
+
+priv fn code_indent_end(s: str, a: u64, b: u64) -> u64 {
+    let at = a
+    while at < b && (s.byte(at) == ' ' || s.byte(at) == '\t') { at += 1 }
+    at
+}
+
+priv fn code_char_cols(c: u32) -> u64 {
+    if c == '\t' { return 4 }
+    if c < 0x300 { return 1 }
+    if c < 0x370 || c == 0x200d || (c >= 0xfe00 && c <= 0xfe0f) { return 0 }
+    if (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
+        || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff00 && c <= 0xff60)
+        || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd) { return 2 }
+    1
+}
+
+priv fn code_text_cols(s: view str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += code_char_cols(c) }
+    n
+}
+
+/// The start and end of a line, without its line break.
+pub fn Code.line(c: Code, row: u64) -> (u64, u64) {
+    if row >= c.starts.len() { return (c.text.len(), c.text.len()) }
+    let a = c.starts[row]
+    let b = if row + 1 < c.starts.len() { c.starts[row + 1] - 1 } else { c.text.len() }
+    (a, b)
+}
+
+pub fn Code.row_of(c: Code, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = c.starts.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if c.starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Code.col_of(c: Code, at: u64) -> u64 {
+    let b = c.text.floor_char_boundary(at)
+    let a = c.starts[c.row_of(b)]
+    if c.ascii { b - a } else { code_text_cols(c.text[a..b]) }
+}
+
+/// The offset nearest to a row and column.
+priv fn Code.code_at(c: Code, row: f32, col: f32) -> u64 {
+    if !(row >= 0.0) { return 0 }
+    if row >= c.starts.len().to_f32() { return c.text.len() }
+    let (a, b) = c.line(row.to_u64())
+    let want = if !(col > 0.0) { 0u64 } else if col >= (b - a).to_f32() * 4.0 { return b } else { (col + 0.5).to_u64() }
+    if c.ascii { return a + std.num.min(want, b - a) }
+    let at = a
+    let seen: u64 = 0
+    while at < b {
+        let next = c.text.next_grapheme(at)
+        let wide = code_text_cols(c.text[at..next])
+        if seen + wide > want { break }
+        seen += wide
+        at = next
+    }
+    at
+}
+
+pub fn Code.selection(c: Code) -> (u64, u64) {
+    (std.num.min(c.anchor, c.caret), std.num.max(c.anchor, c.caret))
+}
+
+pub fn Code.selected(c: Code) -> str {
+    let (a, b) = c.selection()
+    c.text[a..b].clone()
+}
+
+priv fn Code.code_position(c: Code) -> CodePosition {
+    CodePosition { caret: c.caret, anchor: c.anchor, version: c.version }
+}
+
+priv fn code_add_delta(c: Code, mut changes: Vec<CodeDelta>, a: u64, b: u64, text: str) {
+    if c.text[a..b] == text { return }
+    let after = if changes.is_empty() { a } else {
+        let last = changes[changes.len() - 1]
+        last.after + last.new.len() + (a - (last.at + last.old.len()))
+    }
+    changes.push(CodeDelta { at: a, after, old: c.text[a..b].clone(), new: text.clone() })
+}
+
+priv fn CodeDelta.code_source(d: CodeDelta, back: bool) -> (u64, u64) {
+    if back { (d.after, d.after + d.new.len()) } else { (d.at, d.at + d.old.len()) }
+}
+
+priv fn Code.code_apply(mut c: Code, changes: [CodeDelta], back: bool, pos: CodePosition) {
+    let first = c.row_of(changes[0].code_source(back).0)
+    c.lexers.truncate(first / CODE_LEX_ROWS + 1)
+    let last = changes[changes.len - 1]
+    let (_, b) = last.code_source(back)
+    let size = c.text.len() - b + if back { last.at + last.old.len() } else { last.after + last.new.len() }
+    let out = ""
+    std.text.reserve(mut out, size)
+    let old_end: u64 = 0
+    let new_end: u64 = 0
+    let (_, b) = changes[0].code_source(back)
+    let single_line = changes.len == 1 && first == c.row_of(b)
+        && !(if back { changes[0].old.contains("\n") } else { changes[0].new.contains("\n") })
+    let row = first + 1
+    let starts: Vec<u64> = if single_line { [] } else { c.starts.slice(0, row) }
+    if !single_line { starts.reserve(c.starts.len() - row) }
+    for d in changes {
+        let (a, b) = d.code_source(back)
+        let next = if back { d.old } else { d.new }
+        out.push(c.text[old_end..a])
+        let from_ = out.len()
+        out.push(next)
+        c.ascii = c.ascii && code_simple(next)
+        if !single_line {
+            while row < c.starts.len() && c.starts[row] <= a {
+                starts.push(new_end + (c.starts[row] - old_end))
+                row += 1
+            }
+            row = c.row_of(b) + 1
+            let nl = std.text.find_byte_in(next, 0, next.len(), '\n')
+            while nl < next.len() {
+                starts.push(from_ + nl + 1)
+                nl = std.text.find_byte_in(next, nl + 1, next.len(), '\n')
+            }
+        }
+        old_end = b
+        new_end = out.len()
+    }
+    out.push(c.text[old_end..c.text.len()])
+    if single_line {
+        if old_end != new_end {
+            let suffix = c.starts.items.slice_mut(first + 1, c.starts.len())
+            for start in mut suffix { start = new_end + (start - b) }
+        }
+    } else {
+        while row < c.starts.len() {
+            starts.push(new_end + (c.starts[row] - old_end))
+            row += 1
+        }
+        c.starts = move starts
+    }
+    c.text = move out
+    let measured = first
+    for d in changes {
+        let from_ = if back { d.at } else { d.after }
+        let end = from_ + if back { d.old.len() } else { d.new.len() }
+        measured = std.num.max(measured, c.row_of(from_))
+        let last_row = c.row_of(end)
+        while measured <= last_row {
+            let (lo, hi) = c.line(measured)
+            c.cols = std.num.max(c.cols, if c.ascii { hi - lo } else { code_text_cols(c.text[lo..hi]) })
+            measured += 1
+        }
+    }
+    c.revision += 1
+    c.version = pos.version
+    c.caret = pos.caret
+    c.anchor = pos.anchor
+}
+
+priv fn Code.code_remember(mut c: Code, move step: CodeStep) {
+    c.undo_bytes += step.bytes
+    c.undo.push_back(move step)
+    while c.undo_bytes > CODE_UNDO_BYTES {
+        let .Some(old) = c.undo.pop_front() else { break }
+        c.undo_bytes -= old.bytes
+    }
+}
+
+priv fn Code.code_edit(mut c: Code, move changes: Vec<CodeDelta>, caret: u64, anchor: u64, kind: CodeTyping) {
+    if changes.is_empty() { return }
+    let before = c.code_position()
+    let after = CodePosition { caret, anchor, version: c.revision + 1 }
+    c.code_apply(changes, false, after)
+    c.redo.clear()
+    let bytes: u64 = 0
+    for d in changes { bytes += d.old.len() + d.new.len() }
+    let step = CodeStep { changes: move changes, before, after, bytes }
+    if kind != .None && c.typing == kind && step.changes.len() == 1 {
+        if c.undo.pop_back() is .Some(prev) {
+            c.undo_bytes -= prev.bytes
+            if prev.changes.len() == 1 {
+                let p = prev.changes[0]
+                let d = step.changes[0]
+                let joined: Option<CodeDelta> = match kind {
+                    .Typed if d.at == p.at + p.new.len() => .Some(CodeDelta { at: p.at, after: p.after, old: "", new: "${p.new}${d.new}" })
+                    .Erased if d.at == p.at => .Some(CodeDelta { at: p.at, after: p.after, old: "${p.old}${d.old}", new: "" })
+                    .Erased if d.at + d.old.len() == p.at => .Some(CodeDelta { at: d.at, after: d.after, old: "${d.old}${p.old}", new: "" })
+                    _ => .None
+                }
+                if joined is .Some(delta) {
+                    c.code_remember(CodeStep { changes: [delta], before: prev.before, after, bytes: prev.bytes + bytes })
+                    return
+                }
+            }
+            c.code_remember(move prev)
+        }
+    }
+    c.code_remember(move step)
+    c.typing = kind
+}
+
+priv fn Code.code_history(mut c: Code, back: bool) {
+    c.typing = .None
+    if back {
+        let .Some(step) = c.undo.pop_back() else { return }
+        c.undo_bytes -= step.bytes
+        c.code_apply(step.changes, true, step.before)
+        c.redo.push(move step)
+    } else {
+        let .Ok(step) = try c.redo.pop() else { return }
+        c.code_apply(step.changes, false, step.after)
+        c.code_remember(move step)
+    }
+}
+
+priv fn Code.code_splice(mut c: Code, a: u64, b: u64, text: str, caret: u64, kind: CodeTyping) {
+    let changes: Vec<CodeDelta> = []
+    code_add_delta(c, mut changes, a, b, text)
+    if changes.is_empty() { c.code_go(caret, false) }
+    else { c.code_edit(move changes, caret, caret, kind) }
+}
+
+priv fn code_closer(b: u8) -> u8 {
+    match b { '(' => ')', '[' => ']', '{' => '}', '"' => '"', '\'' => '\'', '`' => '`', _ => 0u8 }
+}
+
+priv fn code_is_closer(b: u8) -> bool { b == ')' || b == ']' || b == '}' || b == '"' || b == '\'' || b == '`' }
+
+priv fn Code.code_insert(mut c: Code, text: str, typed: bool) {
+    let clean = if text.contains("\r") { text.replace("\r\n", "\n").replace("\r", "\n") } else { text.clone() }
+    let (a, b) = c.selection()
+    if typed && clean.len() == 1 {
+        let ch = clean.byte(0)
+        let close = code_closer(ch)
+        let next = if b < c.text.len() { c.text.byte(b) } else { 0u8 }
+        if a == b && ch == next && code_is_closer(ch) {
+            c.code_go(a + 1, false)
+            return
+        }
+        if close != 0 && (a != b || b == c.text.len() || std.text.is_ascii_space(next) || code_is_closer(next)) {
+            let right = std.text.from_scalar(close.to_u32())
+            let wrapped = "$clean${c.text[a..b]}$right"
+            if a == b { c.code_splice(a, b, wrapped, a + 1, .None) }
+            else {
+                let changes: Vec<CodeDelta> = []
+                code_add_delta(c, mut changes, a, a, clean)
+                code_add_delta(c, mut changes, b, b, right)
+                c.code_edit(move changes, c.caret + 1, c.anchor + 1, .None)
+            }
+            return
+        }
+    }
+    c.code_splice(a, b, clean, a + clean.len(), if typed && a == b { .Typed } else { .None })
+}
+
+priv fn Code.code_cut(mut c: Code) {
+    let (a, b) = c.selection()
+    if a != b { c.code_splice(a, b, "", a, .None); return }
+    let (lo, hi) = c.line(c.row_of(a))
+    let from_ = if hi == c.text.len() && lo > 0 { lo - 1 } else { lo }
+    let to = if hi < c.text.len() { hi + 1 } else { hi }
+    c.code_splice(from_, to, "", from_, .None)
+}
+
+priv fn Code.code_newline(mut c: Code) {
+    let (a, b) = c.selection()
+    let start = c.line(c.row_of(a)).0
+    let indent = c.text[start..code_indent_end(c.text, start, a)]
+    let trimmed = c.text[start..a].trim()
+    let last = if trimmed.is_empty() { 0u8 } else { trimmed.byte(trimmed.len() - 1) }
+    let more = last == '{' || last == '(' || last == '[' || (last == ':' && syntax.lang_from_name(c.lang) == .Python)
+    let begin = if more { "\n$indent${c.tab}" } else { "\n$indent" }
+    let end = if a == b && a > start && b < c.text.len() && more && code_closer(c.text.byte(a - 1)) == c.text.byte(b)
+        { "$begin\n$indent" } else { begin.clone() }
+    c.code_splice(a, b, end, a + begin.len(), .None)
+}
+
+priv fn code_word_byte(b: u8) -> bool {
+    b == '_' || b >= 128 || std.text.is_ascii_alnum(b)
+}
+
+priv fn Code.code_word_left(c: Code, r#from: u64) -> u64 {
+    let at = r#from
+    while at > 0 && !code_word_byte(c.text.byte(at - 1)) { at -= 1 }
+    while at > 0 && code_word_byte(c.text.byte(at - 1)) { at -= 1 }
+    at
+}
+
+priv fn Code.code_word_right(c: Code, r#from: u64) -> u64 {
+    let at = r#from
+    while at < c.text.len() && !code_word_byte(c.text.byte(at)) { at += 1 }
+    while at < c.text.len() && code_word_byte(c.text.byte(at)) { at += 1 }
+    at
+}
+
+priv fn Code.code_before(c: Code, at: u64) -> u64 { if at == 0 { 0 } else { c.text.prev_grapheme(at) } }
+priv fn Code.code_after(c: Code, at: u64) -> u64 { if at >= c.text.len() { at } else { c.text.next_grapheme(at) } }
+
+priv fn Code.code_go(mut c: Code, at: u64, extend: bool) {
+    c.caret = at
+    if !extend { c.anchor = at }
+    c.typing = .None
+}
+
+priv fn Code.code_rows(c: Code) -> (u64, u64) {
+    let (a, b) = c.selection()
+    let first = c.row_of(a)
+    let last = c.row_of(b)
+    (first, if last > first && c.starts[last] == b { last - 1 } else { last })
+}
+
+priv fn code_rebase(changes: [CodeDelta], at: u64) -> u64 {
+    let pos = at
+    for d in changes {
+        if at < d.at { break }
+        let end = d.at + d.old.len()
+        let after = d.after + d.new.len()
+        if at < end { return d.after + std.num.min(at - d.at, d.new.len()) }
+        pos = after + (at - end)
+    }
+    pos
+}
+
+priv fn Code.code_comment(mut c: Code) {
+    let mark = match syntax.lang_from_name(c.lang) {
+        .Python | .Shell | .Config => "#"
+        .Sql => "--"
+        .Blood | .Rust | .Swift | .Kotlin | .WebScript | .C | .Generic => "//"
+        _ => return
+    }
+    let (first, last) = c.code_rows()
+    let remove = for r in first..=last {
+        let (a, b) = c.line(r)
+        if !c.text[code_indent_end(c.text, a, b)..b].starts_with(mark) { break false }
+    } else { true }
+    let changes: Vec<CodeDelta> = []
+    for r in first..=last {
+        let (a, b) = c.line(r)
+        let from_ = code_indent_end(c.text, a, b)
+        let to = from_ + mark.len()
+        if remove { code_add_delta(c, mut changes, from_, if to < b && c.text.byte(to) == ' ' { to + 1 } else { to }, "") }
+        else { code_add_delta(c, mut changes, from_, from_, "$mark ") }
+    }
+    let caret = code_rebase(changes, c.caret)
+    let anchor = code_rebase(changes, c.anchor)
+    c.code_edit(move changes, caret, anchor, .None)
+}
+
+priv fn Code.code_indent(mut c: Code, out: bool) {
+    let (first, last) = c.code_rows()
+    let changes: Vec<CodeDelta> = []
+    for r in first..=last {
+        let (a, b) = c.line(r)
+        if out {
+            let end = a
+            let width = if c.tab == "\t" { 4u64 } else { c.tab.len() }
+            while end < b && end - a < width && c.text.byte(end) == ' ' { end += 1 }
+            if end == a && a < b && c.text.byte(a) == '\t' { end += 1 }
+            code_add_delta(c, mut changes, a, end, "")
+        } else { code_add_delta(c, mut changes, a, a, c.tab) }
+    }
+    let caret = code_rebase(changes, c.caret)
+    let anchor = code_rebase(changes, c.anchor)
+    c.code_edit(move changes, caret, anchor, .None)
+}
+
+priv fn Code.code_move_line(mut c: Code, down: bool, copy: bool) {
+    let (first, last) = c.code_rows()
+    let a = c.line(first).0
+    let b = c.line(last).1
+    let body = c.text[a..b]
+    let changes: Vec<CodeDelta> = []
+    let to = a
+    let limit = b
+    if copy {
+        if down {
+            code_add_delta(c, mut changes, b, b, "\n$body")
+            to = b + 1
+        } else { code_add_delta(c, mut changes, a, a, "$body\n") }
+        limit = to + (b - a) + if b < c.text.len() || !down { 1u64 } else { 0u64 }
+    } else if down && last + 1 < c.starts.len() {
+        let (lo, hi) = c.line(last + 1)
+        code_add_delta(c, mut changes, a, hi, "${c.text[lo..hi]}\n$body")
+        to = a + (hi - lo) + 1
+        limit = hi + if hi < c.text.len() { 1u64 } else { 0u64 }
+    } else if !down && first > 0 {
+        let (lo, hi) = c.line(first - 1)
+        code_add_delta(c, mut changes, lo, b, "$body\n${c.text[lo..hi]}")
+        to = lo
+        limit = to + (b - a) + 1
+    } else { return }
+    let caret = std.num.min(to + (c.caret - a), limit)
+    let anchor = std.num.min(to + (c.anchor - a), limit)
+    if changes.is_empty() {
+        c.code_go(caret, false)
+        c.anchor = anchor
+    } else { c.code_edit(move changes, caret, anchor, .None) }
+}
+
+/// The whole rows that fit.
+priv fn Pane.code_rows(p: Pane) -> u64 {
+    let rows = (p.h - PAD * 2.0) / LINE_H
+    if rows > 1.0 { std.num.min(rows, 1_000_000.0).to_u64() } else { 1 }
+}
+priv fn Pane.code_text_w(p: Pane) -> f32 { std.num.max(p.w - GUTTER - PAD, p.cw) }
+
+priv fn Code.code_clamp(mut c: Code, p: Pane) {
+    let tall = c.starts.len().to_f32() * LINE_H + PAD * 2.0
+    let wide = (c.cols + 2).to_f32() * p.cw
+    c.top = std.num.clamp(c.top, 0.0, std.num.max(tall - p.h, 0.0))
+    c.left = std.num.clamp(c.left, 0.0, std.num.max(wide - p.code_text_w(), 0.0))
+}
+
+/// Scrolls until the caret is in view.
+priv fn Code.code_reveal(mut c: Code, p: Pane) {
+    let y = c.row_of(c.caret).to_f32() * LINE_H
+    if y < c.top { c.top = y }
+    if y + LINE_H + PAD * 2.0 > c.top + p.h { c.top = y + LINE_H + PAD * 2.0 - p.h }
+    let x = c.col_of(c.caret).to_f32() * p.cw
+    if x < c.left { c.left = x }
+    if x + p.cw * 2.0 > c.left + p.code_text_w() { c.left = x + p.cw * 2.0 - p.code_text_w() }
+    c.code_clamp(p)
+}
+
+/// Does what was asked. Copying and pasting are up to the app.
+pub fn Code.act(mut c: Code, a: Act, p: Pane) {
+    match a {
+        .Wheel { dx, dy } => {
+            if dy.is_finite() { c.top += dy }
+            if dx.is_finite() { c.left += dx }
+            c.code_clamp(p)
+            return
+        }
+        .Release => {
+            c.pressed = false
+            return
+        }
+        .Focus { on } => {
+            c.focused = on
+            c.typing = .None
+            return
+        }
+        .Press { row, col, clicks, extend } => {
+            let at = c.code_at(row, col)
+            c.pressed = true
+            c.code_go(at, extend)
+            if clicks == 2 {
+                if at < c.text.len() && code_word_byte(c.text.byte(at)) { c.caret = c.code_word_right(at) }
+                if at > 0 && code_word_byte(c.text.byte(at - 1)) { c.anchor = c.code_word_left(at) }
+            } else if clicks >= 3 {
+                let (from_, to) = c.line(c.row_of(at))
+                c.anchor = from_
+                c.caret = to
+            }
+            return
+        }
+        .Drag { row, col } => c.code_go(c.code_at(row, col), true)
+        .Insert { text } => c.code_insert(text, true)
+        .Paste { text } => c.code_insert(text, false)
+        .Key { key, mods } => c.code_press(key, mods, p)
+        .Undo => c.code_history(true)
+        .Redo => c.code_history(false)
+        .SelectAll => { c.code_go(c.text.len(), false); c.anchor = 0 }
+        .Cut => c.code_cut()
+        .Comment => c.code_comment()
+        .Indent => c.code_indent(false)
+        .Outdent => c.code_indent(true)
+        .MoveLine { down } => c.code_move_line(down, false)
+        .CopyLine { down } => c.code_move_line(down, true)
+        .Select { from, to } => {
+            c.code_go(c.text.floor_char_boundary(to), false)
+            c.anchor = c.text.floor_char_boundary(from)
+        }
+        .GoTo { row, col } => {
+            let (lo, hi) = c.line(row)
+            c.code_go(c.text.floor_char_boundary(lo + std.num.min(col, hi - lo)), false)
+        }
+    }
+    c.code_reveal(p)
+}
+
+priv fn Code.code_press(mut c: Code, key: ui.KeyIn, mods: ui.Mods, p: Pane) {
+    let (a, b) = c.selection()
+    let row = c.row_of(c.caret)
+    let col = c.col_of(c.caret).to_f32()
+    // Command jumps to the ends on a Mac. The same key is Control elsewhere, where it jumps by words.
+    let cmd = mods.cmd || (!MAC && mods.ctrl)
+    let ends = cmd && MAC
+    let words = mods.opt || (cmd && !MAC)
+    let step = match key { .PageUp | .PageDown => p.code_rows(), _ => 1u64 }
+    match key {
+        .Left => {
+            let to = if ends { c.line(row).0 } else if words { c.code_word_left(c.caret) }
+                else if a != b && !mods.shift { a } else { c.code_before(c.caret) }
+            c.code_go(to, mods.shift)
+        }
+        .Right => {
+            let to = if ends { c.line(row).1 } else if words { c.code_word_right(c.caret) }
+                else if a != b && !mods.shift { b } else { c.code_after(c.caret) }
+            c.code_go(to, mods.shift)
+        }
+        .Up if mods.opt => c.code_move_line(false, mods.shift)
+        .Down if mods.opt => c.code_move_line(true, mods.shift)
+        .Up | .PageUp => c.code_go(if ends || row < step { 0 } else { c.code_at((row - step).to_f32(), col) }, mods.shift)
+        .Down | .PageDown => c.code_go(if ends { c.text.len() } else { c.code_at((row + step).to_f32(), col) }, mods.shift)
+        .Home => c.code_go(if cmd { 0 } else { c.line(row).0 }, mods.shift)
+        .End => c.code_go(if cmd { c.text.len() } else { c.line(row).1 }, mods.shift)
+        .Enter => c.code_newline()
+        .Space => c.code_insert(" ", true)
+        .Tab => {
+            if mods.shift || c.row_of(a) != c.row_of(b) { c.code_indent(mods.shift) }
+            else { c.code_insert(c.tab, true) }
+        }
+        .Backspace => {
+            let to = if ends { c.line(row).0 } else if words { c.code_word_left(a) } else { c.code_before(a) }
+            if a != b { c.code_cut() }
+            else if !ends && !words && a > 0 && a < c.text.len() && code_closer(c.text.byte(a - 1)) != 0
+                && code_closer(c.text.byte(a - 1)) == c.text.byte(a) { c.code_splice(a - 1, a + 1, "", a - 1, .None) }
+            else { c.code_splice(to, a, "", to, .Erased) }
+        }
+        .Delete => {
+            let to = if words { c.code_word_right(a) } else { c.code_after(a) }
+            if a != b { c.code_cut() } else { c.code_splice(a, to, "", a, .Erased) }
+        }
+        .Char { ch } => {
+            if !cmd { return }
+            match ch {
+                'a' | 'A' => { c.code_go(c.text.len(), false); c.anchor = 0 }
+                'z' | 'Z' => c.code_history(ch == 'z' && !mods.shift)
+                'y' | 'Y' if !MAC => c.code_history(false)
+                '/' => c.code_comment()
+                ']' => c.code_indent(false)
+                '[' => c.code_indent(true)
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn Code.warm(mut c: Code, end_row: u64) {
+    if c.lex_lang != c.lang {
+        c.lexers.clear()
+        c.lex_lang = c.lang.clone()
+    }
+    if c.lexers.is_empty() { c.lexers.push(syntax.start(c.lang)) }
+    let stop = std.num.min(end_row, c.starts.len() - 1) / CODE_LEX_ROWS * CODE_LEX_ROWS
+    let row = (c.lexers.len() - 1) * CODE_LEX_ROWS
+    let lexer = c.lexers[c.lexers.len() - 1]
+    let spans: Vec<syntax.Span> = []
+    while row < stop {
+        let (a, b) = c.line(row)
+        syntax.lex_line(mut lexer, c.text[a..b], mut spans)
+        row += 1
+        if row % CODE_LEX_ROWS == 0 { c.lexers.push(lexer) }
+    }
+}
+
+pub fn Code.lexer_at(c: Code, row: u64) -> syntax.Lexer {
+    let stop = std.num.min(row, c.starts.len())
+    let cached = c.lex_lang == c.lang && !c.lexers.is_empty()
+    let cache = if cached { std.num.min(stop / CODE_LEX_ROWS, c.lexers.len() - 1) } else { 0u64 }
+    let lexer = if cached { c.lexers[cache] } else { syntax.start(c.lang) }
+    let spans: Vec<syntax.Span> = []
+    for r in cache * CODE_LEX_ROWS..stop {
+        let (a, b) = c.line(r)
+        syntax.lex_line(mut lexer, c.text[a..b], mut spans)
+    }
+    lexer
+}
+
+priv fn code_brackets(b: u8) -> (u8, bool) {
+    match b {
+        '(' => (')', true)
+        '[' => (']', true)
+        '{' => ('}', true)
+        ')' => ('(', false)
+        ']' => ('[', false)
+        '}' => ('{', false)
+        _ => (0, false)
+    }
+}
+
+pub fn Code.pair(c: Code) -> Option<(u64, u64)> {
+    let at = std.num.min(c.caret, c.text.len())
+    if at == c.text.len() || code_brackets(c.text.byte(at)).0 == 0 {
+        if at == 0 { return .None }
+        at -= 1
+    }
+    let ch = c.text.byte(at)
+    let (other, forward) = code_brackets(ch)
+    if other == 0 { return .None }
+    let depth: u64 = 1
+    let limit = if forward { c.text.len() - at - 1 } else { at }
+    for i in 1..=std.num.min(limit, CODE_PAIR_BYTES) {
+        let pos = if forward { at + i } else { at - i }
+        let b = c.text.byte(pos)
+        if b == ch { depth += 1 }
+        else if b == other {
+            depth -= 1
+            if depth == 0 { return .Some(if forward { (at, pos) } else { (pos, at) }) }
+        }
+    }
+    .None
+}
+
+pub fn Code.matches(c: Code, needle: str, exact: bool, most: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if needle.is_empty() || most == 0 || needle.len() > c.text.len() { return out }
+    if exact { code_find(c.text, needle, most, mut out) }
+    else { code_find(std.text.ascii_lower_str(c.text), std.text.ascii_lower_str(needle), most, mut out) }
+    out
+}
+
+priv fn code_find(text: str, needle: str, most: u64, mut out: Vec<(u64, u64)>) {
+    let at: u64 = 0
+    while out.len() < most {
+        let .Some(a) = std.text.find_sub_in(text, at, text.len(), needle) else { break }
+        at = a + needle.len()
+        out.push((a, at))
+    }
+}
+
+pub fn Code.replace(mut c: Code, spans: [(u64, u64)], text: str) {
+    let ordered = spans.to_vec()
+    ordered.sort_by { a, b => if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) { .Less }
+        else if a == b { .Equal } else { .Greater } }
+    let changes: Vec<CodeDelta> = []
+    let end: u64 = 0
+    for span in ordered {
+        let (a, b) = span
+        if a < end || a > b || b > c.text.len() || !c.text.is_char_boundary(a) || !c.text.is_char_boundary(b) { continue }
+        code_add_delta(c, mut changes, a, b, text)
+        end = b
+    }
+    if changes.is_empty() { return }
+    let last = changes[changes.len() - 1]
+    let caret = last.after + last.new.len()
+    c.code_edit(move changes, caret, caret, .None)
+}
+
+pub fn lang_of(path: str) -> str {
+    let name = std.text.ascii_lower_str(std.path.file_name_in(.Windows, path) ?? path)
+    match name {
+        ".bashrc" | ".bash_profile" | ".zshrc" | ".zprofile" | ".profile" => return "sh"
+        ".gitconfig" | ".editorconfig" => return "toml"
+        _ => {}
+    }
+    let ext = std.path.extension(name) ?? ""
+    match syntax.lang_from_name(ext) {
+        .Plain | .Generic => ""
+        .Rust => "rust"
+        .Python => "python"
+        .WebScript if ext == "mts" || ext == "cts" => "ts"
+        .WebScript if ext == "mjs" || ext == "cjs" => "js"
+        _ => ext
+    }
+}
+
+/// The part of `a..b` that shows in the columns `skip..skip + fit`: its text, the empty columns
+/// before it and its width. `col` is where the part starts, and moves to its end.
+pub fn Code.piece(c: Code, a: u64, b: u64, mut col: u64, skip: u64, fit: u64) -> (str, u64, u64) {
+    let lo = c.text.floor_char_boundary(a)
+    let hi = c.text.floor_char_boundary(b)
+    if lo >= hi { return ("", 0, 0) }
+    let start = col
+    let end = skip.saturating_add(fit)
+    if c.ascii {
+        col = start.saturating_add(hi - lo)
+        let l = std.num.max(start, skip)
+        let r = std.num.min(col, end)
+        if l >= r { return ("", 0, 0) }
+        return (c.text[lo + (l - start)..lo + (r - start)].clone(), 0, r - l)
+    }
+    let out = ""
+    let lead: u64 = 0
+    let wide: u64 = 0
+    for ch in c.text[lo..hi].chars() {
+        let n = code_char_cols(ch)
+        let next = col.saturating_add(n)
+        if col >= skip && next <= end && fit != 0 {
+            if ch == '\t' { out.push("    ") } else { out.push(std.text.from_scalar(ch)) }
+            wide += n
+        } else if col < skip && next > skip {
+            lead = std.num.min(next - skip, fit)
+        }
+        col = next
+    }
+    (out, lead, wide)
+}

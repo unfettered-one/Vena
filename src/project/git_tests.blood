@@ -1,0 +1,75 @@
+namespace vena
+
+test "status keeps branch counts and the destination of a rename" {
+    let out = "# branch.oid abc\0# branch.head topic/test\0# branch.upstream origin/topic/test\0# branch.ab +12 -3\0"
+    out.push("2 R. N... 100644 100644 100644 abc abc R100 café/new name\0? old name\0")
+    out.push("?  notes\nwith a newline.txt\0! ignored\0")
+    let g = git_parse_bytes(out)
+    assert g.branch == "topic/test" && g.ahead == 12 && g.behind == 3
+    assert g.root == "" && g.marks.len() == 2
+    assert g.marks.lookup("café/new name") is .Some(.Changed)
+    assert g.marks.lookup(" notes\nwith a newline.txt") is .Some(.Untracked)
+    assert g.marks.lookup("old name") is .None
+}
+
+test "status distinguishes changes, additions, deletions, and conflicts" {
+    let out = "# branch.head (detached)\0"
+    out.push("1 .M N... 100644 100644 100644 abc abc changed\0")
+    out.push("1 A. N... 000000 100644 100644 000 abc added\0")
+    out.push("1 .D N... 100644 100644 000000 abc abc removed\0")
+    out.push("u AA N... 000000 100644 100644 100644 000 abc abc conflict\0")
+    let g = git_parse_bytes(out)
+    assert g.branch == "(detached)" && g.ahead == 0 && g.behind == 0
+    assert g.marks.len() == 4
+    assert g.marks.lookup("changed") is .Some(.Changed)
+    assert g.marks.lookup("added") is .Some(.Added)
+    assert g.marks.lookup("removed") is .Some(.Deleted)
+    assert g.marks.lookup("conflict") is .Some(.Conflict)
+}
+
+test "malformed status does not invent a file" {
+    let g = git_parse_bytes("# branch.ab +18446744073709551616 -no\0u 🙃\01 .M\0? \0? keep me\02 R. N... a b c a b R100 no source\0")
+    assert g.ahead == 0 && g.behind == 0 && g.marks.len() == 1
+    assert g.marks.lookup("keep me") is .Some(.Untracked)
+}
+
+priv fn git_fixture_run(root: str, words: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.argv_command(words)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$root/missing-config"])
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn git_fixture_read(folder: str) -> Option<Git> needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let ask = GitAsk.start(folder)?
+    for _ in 0..5000 {
+        if ask.pump() { return GitAsk.finish(move ask) }
+        std.time.sleep(std.time.Duration { ns: 1_000_000 })
+    }
+    GitAsk.drop(move ask)
+    assert false
+    .None
+}
+
+test "asking from a subfolder returns the real root and root-relative status" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-git")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let name = if std.os.target() == .Windows { "repo with spaces" } else { "repo with spaces \n" }
+        let root = temp.join(name)?
+        let sub = std.path.join(root, "sub")
+        std.sys.Fs.make_dir_all(sub)?
+        git_fixture_run(root, ["git", "init", "--template=", "-b", "vena-test"])?
+        std.sys.write_text(std.path.join(root, "staged.txt"), "staged\n")?
+        git_fixture_run(root, ["git", "add", "--", "staged.txt"])?
+        std.sys.write_text(std.path.join(sub, "new file.txt"), "untracked\n")?
+        let .Some(g) = git_fixture_read(sub)? else { assert false; return }
+        assert std.path.normalize(g.root) == std.path.normalize(root) && g.branch == "vena-test"
+        assert g.marks.len() == 2
+        assert g.marks.lookup("staged.txt") is .Some(.Added)
+        assert g.marks.lookup("sub/") is .Some(.Untracked)
+        assert git_fixture_read(temp.path())? is .None
+        let abandoned = GitAsk.start(root)?
+        GitAsk.drop(move abandoned)
+    }
+}

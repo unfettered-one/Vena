@@ -1,0 +1,88 @@
+namespace vena
+
+test "search reports byte columns and folds only ASCII" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/sub")?
+        std.sys.write_text("/repo/sub/a", "skip\r\nÉx éx ÉX\r\nÉx")?
+        let folded = Search.of("/repo", "Éx", false)
+        folded.step(["sub/a"], 100)
+        assert folded.done && folded.hits.len() == 3
+        let first = folded.hits[0]
+        assert first.file == "sub/a" && first.row == 1 && first.col == 0 && first.len == 3 && first.line == "Éx éx ÉX"
+        assert folded.hits[1].row == 1 && folded.hits[1].col == 8
+        assert folded.hits[2].row == 2 && folded.hits[2].col == 0 && folded.hits[2].line == "Éx"
+
+        let exact = Search.of("/repo", "Éx", true)
+        exact.step(["sub/a"], 100)
+        assert exact.hits.len() == 2 && exact.hits[1].row == 2
+    }
+}
+
+test "search resumes at its byte budget and after the file list grows" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/a", "one")?
+        std.sys.write_text("/repo/b", "one two")?
+        std.sys.write_text("/repo/c", "two one")?
+        let s = Search.of("/repo", "one", true)
+        s.step(["a", "b"], 0)
+        assert !s.done && s.at == 0 && s.hits.is_empty()
+        s.step(["a", "b"], 3)
+        assert !s.done && s.at == 1 && s.hits.len() == 1 && s.hits[0].file == "a"
+        s.step(["a", "b"], 100)
+        assert s.done && s.at == 2 && s.hits.len() == 2 && s.hits[1].file == "b"
+        s.step(["a", "b", "c"], 100)
+        assert s.done && s.at == 3 && s.hits.len() == 3 && s.hits[2].file == "c" && s.hits[2].col == 4
+    }
+}
+
+test "search skips oversized, binary, invalid and unreadable files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        let limit: u64 = 4 * 1024 * 1024
+        std.sys.write_text("/repo/big", "ok${std.text.repeat("x", limit)}")?
+        std.sys.write_text("/repo/binary", "ok${std.text.repeat("x", 8189)}\0")?
+        let invalid: Vec<u8> = [111, 107, 255]
+        std.sys.Fs.write("/repo/invalid", invalid)?
+        std.sys.write_text("/repo/text", "${std.text.repeat("x", 8192)}\0ok")?
+        let s = Search.of("/repo", "ok", true)
+        s.step(["big", "binary", "invalid", "missing", "text"], limit * 2)
+        assert s.done && s.at == 5 && s.hits.len() == 1
+        assert s.hits[0].file == "text" && s.hits[0].col == 8193
+    }
+}
+
+test "search clips previews at UTF-8 boundaries without moving the byte column" {
+    provide { std.sys.MemFs } {
+        let margin = std.text.repeat("€", 100)
+        std.sys.write_text("/a", "skip\n${margin}Needle$margin")?
+        let s = Search.of("/", "needle", false)
+        s.step(["a"], 1000)
+        assert s.hits.len() == 1
+        let hit = s.hits[0]
+        assert hit.row == 1 && hit.col == 300 && hit.len == 6
+        assert hit.line == "${std.text.repeat("€", 33)}Needle${std.text.repeat("€", 31)}"
+        assert hit.line.len() <= 200
+    }
+}
+
+test "search stops at two thousand hits even if more files arrive" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a", std.text.repeat("x ", 2001))?
+        std.sys.write_text("/b", "x")?
+        let s = Search.of("/", "x", true)
+        s.step(["a"], 5000)
+        assert s.done && s.hits.len() == 2000 && s.hits[1999].col == 3998
+        s.step(["a", "b"], 5000)
+        assert s.done && s.hits.len() == 2000
+    }
+}
+
+test "an empty search returns no hits" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a", "text")?
+        let s = Search.of("/", "", false)
+        s.step(["a"], 100)
+        assert s.done && s.hits.is_empty()
+    }
+}

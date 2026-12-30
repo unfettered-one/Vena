@@ -1,0 +1,77 @@
+namespace vena
+
+priv const pick_test_folder: str = r#"/work/a "b" '$foo"#
+
+test "Mac picker passes the starting folder as an AppleScript argument" {
+    for (ask, action) in [(Ask.Folder, "choose folder"), (Ask.File, "choose file"), (Ask.SaveAs, "choose file name")] {
+        let cmd = pick_words(.MacOs, ask, pick_test_folder)
+        assert cmd.len() == 5
+        assert cmd[0] == "/usr/bin/osascript"
+        assert cmd[1] == "-e"
+        assert cmd[2].contains("return POSIX path of ($action default location startFolder)")
+        assert cmd[2].contains("return POSIX path of ($action)")
+        assert cmd[2].contains("POSIX file (item 1 of argv)")
+        assert !cmd[2].contains(pick_test_folder)
+        assert cmd[3] == "--"
+        assert cmd[4] == pick_test_folder
+        assert pick_words(.MacOs, ask, "")[4] == ""
+    }
+}
+
+test "Windows picker embeds only encoded folder data in its PowerShell script" {
+    let dialogs: Vec<(Ask, str, str, str)> = [
+        (.Folder, "FolderBrowserDialog", "SelectedPath", "SelectedPath")
+        (.File, "OpenFileDialog", "InitialDirectory", "FileName")
+        (.SaveAs, "SaveFileDialog", "InitialDirectory", "FileName")
+    ]
+    for (ask, dialog, start, chosen) in dialogs {
+        let cmd = pick_words(.Windows, ask, pick_test_folder)
+        assert cmd.len() == 5
+        assert cmd[0] == "powershell.exe"
+        assert cmd[1] == "-NoProfile"
+        assert cmd[2] == "-STA"
+        assert cmd[3] == "-EncodedCommand"
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(cmd[4]), .Standard)?
+        assert bytes.len() % 2 == 0
+        let units: Vec<u16> = []
+        for i in 0..(bytes.len() / 2) { units.push(bytes[2 * i].to_u16() + 256 * bytes[2 * i + 1].to_u16()) }
+        let script = std.utf16.utf16_to_utf8_strict(units)?
+        assert script.contains("New-Object Windows.Forms.$dialog;")
+        let start_expr = r"$d."
+        start_expr.push("$start = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('L3dvcmsvYSAiYiIgJyRmb28='));")
+        assert script.contains(start_expr)
+        let chosen_expr = r"[Console]::WriteLine($d."
+        chosen_expr.push("$chosen)")
+        assert script.contains(chosen_expr)
+        assert !script.contains(pick_test_folder)
+    }
+}
+
+test "Linux picker uses one filename argument and selects the right Zenity mode" {
+    let filename = "--filename=$pick_test_folder/"
+    assert pick_words(.Linux, .Folder, pick_test_folder) == ["zenity", "--file-selection", "--directory", filename.clone()]
+    assert pick_words(.Linux, .File, pick_test_folder) == ["zenity", "--file-selection", filename.clone()]
+    assert pick_words(.Linux, .SaveAs, pick_test_folder) == ["zenity", "--file-selection", "--save", filename.clone()]
+    assert pick_words(.Linux, .File, "") == ["zenity", "--file-selection"]
+    assert pick_words(.Linux, .Folder, "/") == ["zenity", "--file-selection", "--directory", "--filename=/"]
+}
+
+test "picker accepts only successful UTF-8 output and preserves filename whitespace" {
+    let ok: std.sys.Exit = .Code { code: 0 }
+    assert pick_path(std.bytes.of_str("/work/é \n\n"), ok, .MacOs) == .Some("/work/é \n")
+    assert pick_path(std.bytes.of_str("C:\\work\\a.txt\r\n"), ok, .Windows) == .Some("C:\\work\\a.txt")
+    assert pick_path(std.bytes.of_str("/work/a\r\n"), ok, .Linux) == .Some("/work/a\r")
+    assert pick_path(std.bytes.of_str("\n"), ok, .Linux).is_none()
+    assert pick_path(std.bytes.of_str("/work/never\n"), .Code { code: 1 }, .Linux).is_none()
+    assert pick_path([255], ok, .Linux).is_none()
+    assert pick_path([97, 0, 98], ok, .Linux).is_none()
+}
+
+@target(os: "macos")
+test "picker preserves child output across pump and finish without opening a dialog" {
+    provide { std.sys.Host } {
+        let p = pick_spawn(["/usr/bin/printf", "%s\\n", pick_test_folder])?
+        let _ = p.pump()
+        assert Picker.finish(move p) == .Some(pick_test_folder)
+    }
+}

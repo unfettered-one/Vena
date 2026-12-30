@@ -1,0 +1,182 @@
+/// The open file.
+namespace vena.app
+
+/// The open file. It draws only the rows and columns in view, so a long file costs no more than a short one.
+priv fn text(s: App, mut v: ui.View<Msg>, d: Doc, p: vena.Pane) {
+    let c = d.code
+    let count = c.starts.len()
+    let top = c.top - vena.PAD
+    let first = std.num.min(std.num.max(top / vena.LINE_H, 0.0).to_u64(), count - 1)
+    let end = std.num.min(first + (p.h / vena.LINE_H).to_u64() + 2, count)
+    let skip = (c.left / p.cw).to_u64()
+    let fit = (std.num.max(p.w - vena.GUTTER, p.cw) / p.cw).to_u64() + 1
+    let bad = s.trouble()
+    let pair: Option<(u64, u64)> = if c.focused { c.pair() } else { .None }
+    v.stack("code", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(rgb(BACK)), clip_children: true }) }) { mut v =>
+        let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * vena.LINE_H - top, sticky: .None, count }
+        v.list("rows", ui.Box.fill(), at) { mut v =>
+            let spans: Vec<syntax.Span> = []
+            let lexer = c.lexer_at(first)
+            for i in first..end { line(s, mut v, c, i, skip, fit, p.cw, pair, bad, mut lexer, mut spans) }
+        }
+        if s.hints is .Some(h) { hints(mut v, c, h, p, skip) }
+        let tall = count.to_f32() * vena.LINE_H + vena.PAD * 2.0
+        if tall > p.h {
+            let size = std.num.max(p.h * p.h / tall, 28.0)
+            let y = c.top / (tall - p.h) * (p.h - size)
+            v.row("bar", ui.Box { h: .Fill }) { mut v =>
+                v.space()
+                v.col("track", ui.Box { w: .Fixed(9.0), h: .Fill }) { mut v =>
+                    v.spacer("y", .Fixed(1.0), .Fixed(std.num.clamp(y, 0.0, p.h - size)))
+                    v.rect("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(size), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.16)), radius: 3.0 }) })
+                }
+            }
+        }
+    }
+    v.on_input({ move e => input(move e, p, c.top, skip, c.pressed) })
+}
+
+/// Where a column starts in a pane that is scrolled by `skip` columns.
+priv fn x_of(col: u64, skip: u64, cw: f32) -> f32 { vena.GUTTER + (std.num.max(col, skip) - skip).to_f32() * cw }
+
+/// Marks a part of a line with a colour behind the text.
+priv fn band(mut v: ui.View<Msg>, key: str, c: vena.Code, a: u64, b: u64, r#from: u64, to: u64, skip: u64, cw: f32, ink: ui.Color) {
+    let l = x_of(c.col_of(std.num.max(r#from, a)), skip, cw)
+    // A selected line break shows as one more column.
+    let r = if to > b { x_of(c.col_of(b) + 1, skip, cw) } else { x_of(c.col_of(to), skip, cw) }
+    if r <= l { return }
+    v.row(key, ui.Box { h: .Fill }) { mut v =>
+        v.spacer("s", .Fixed(l), .Fill)
+        v.rect("r", ui.Box { w: .Fixed(r - l), h: .Fill, style: v.style(ui.Style { bg: .Some(ink), radius: 2.0 }) })
+    }
+}
+
+priv fn line(s: App, mut v: ui.View<Msg>, c: vena.Code, i: u64, skip: u64, fit: u64, cw: f32, pair: Option<(u64, u64)>, bad: [vena.Problem], mut lexer: syntax.Lexer, mut spans: Vec<syntax.Span>) {
+    let (a, b) = c.line(i)
+    let (from_, to) = c.selection()
+    let here = c.caret >= a && c.caret <= b
+    let worst: Option<vena.Level> = .None
+    for q in bad { if q.row == i && (worst is .None || q.level is .Error) { worst = .Some(q.level) } }
+    v.stack_ix(i, ui.Box { h: .Fixed(vena.LINE_H) }) { mut v =>
+        if here && from_ == to { v.rect("here", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(0x1b1616)) }) }) }
+        if s.find.on && s.find.of == .Some((s.at, c.revision)) {
+            // The matches are in order, so the first one of the line is found by halving.
+            let lo: u64 = 0
+            let hi = s.find.spans.len()
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if s.find.spans[mid].0 < a { lo = mid + 1 } else { hi = mid }
+            }
+            let shown: u64 = 0
+            while lo < s.find.spans.len() && s.find.spans[lo].0 <= b && shown < 60 {
+                let (x, y) = s.find.spans[lo]
+                band(mut v, "m$shown", c, a, b, x, std.num.min(y, b), skip, cw, ui.Color.from_rgb(0xf0b985, 0.24))
+                lo += 1
+                shown += 1
+            }
+        }
+        if from_ < to && from_ <= b && to > a { band(mut v, "picked", c, a, b, from_, to, skip, cw, rgb(if c.focused { PICKED } else { 0x352c2c })) }
+        if pair is .Some((x, y)) {
+            if x >= a && x < b { band(mut v, "p0", c, a, b, x, x + 1, skip, cw, rgb(LIT)) }
+            if y >= a && y < b { band(mut v, "p1", c, a, b, y, y + 1, skip, cw, rgb(LIT)) }
+        }
+        v.row("text", ui.Box { h: .Fill }) { mut v =>
+            let mono = code_font()
+            let num = v.style(ui.Style { color: .Some(rgb(if worst is .Some(l) { level_ink(l) } else if here { SOFT } else { FAINT })), font: ui.Font { align: .Right, ..mono }, skip_text_measure: true })
+            v.text_box("n", "${i + 1}", .Fixed(vena.GUTTER - 16.0), .Fixed(vena.LINE_H), num)
+            v.spacer("s", .Fixed(16.0), .Fill)
+            // One huge line isn't coloured, so that it can't slow the window.
+            if b - a > 20_000 || c.lang.is_empty() { spans.clear(); if b > a { spans.push(syntax.Span { start: 0, end: b - a, tone: .Plain }) } }
+            else { syntax.lex_line(mut lexer, c.text[a..b], mut spans) }
+            let col: u64 = 0
+            for k in 0..spans.len() {
+                let sp = spans[k]
+                let (part, lead, wide) = c.piece(a + sp.start, a + sp.end, mut col, skip, fit)
+                if wide == 0 { continue }
+                if lead > 0 { v.spacer("lead", .Fixed(lead.to_f32() * cw), .Fill) }
+                let st = v.style(ui.Style { color: .Some(rgb(tone_ink(sp.tone))), font: mono, skip_text_measure: true })
+                v.text_box("$k", part, .Fixed(wide.to_f32() * cw), .Fixed(vena.LINE_H), st)
+            }
+        }
+        let k: u64 = 0
+        for q in bad {
+            if q.row > i || q.end_row < i || k >= 20 { continue }
+            let x = if q.row == i { std.num.min(a + q.col, b) } else { a }
+            let y = if q.end_row == i { std.num.min(a + q.end_col, b) } else { b }
+            let l = x_of(c.col_of(x), skip, cw)
+            let r = std.num.max(x_of(c.col_of(y), skip, cw), l + cw)
+            v.col("u$k", ui.Box { h: .Fill }) { mut v =>
+                v.spacer("y", .Fixed(1.0), .Fixed(vena.LINE_H - 3.0))
+                v.row("x", ui.Box { h: .Fixed(2.0) }) { mut v =>
+                    v.spacer("s", .Fixed(l), .Fill)
+                    v.rect("r", ui.Box { w: .Fixed(r - l), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(level_ink(q.level))), radius: 1.0 }) })
+                }
+            }
+            k += 1
+        }
+        if c.focused && here {
+            let col = c.col_of(c.caret)
+            if col >= skip {
+                v.row("caret", ui.Box { h: .Fill }) { mut v =>
+                    v.spacer("s", .Fixed(x_of(col, skip, cw)), .Fill)
+                    v.rect("r", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(RED)) }) })
+                }
+            }
+        }
+    }
+}
+
+/// What could be typed, in a box by the caret.
+priv fn hints(mut v: ui.View<Msg>, c: vena.Code, h: Hints, p: vena.Pane, skip: u64) {
+    let n = std.num.min(h.shown.len(), 8)
+    let tall = n.to_f32() * 24.0 + 8.0
+    let y = vena.PAD + (c.row_of(c.caret) + 1).to_f32() * vena.LINE_H - c.top
+    let top = if y + tall > p.h { y - vena.LINE_H - tall } else { y }
+    let x = std.num.clamp(x_of(c.col_of(h.start), skip, p.cw) - 10.0, 0.0, std.num.max(p.w - 440.0, 0.0))
+    v.col("hints", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("y", .Fixed(1.0), .Fixed(std.num.max(top, 0.0)))
+        v.row("x", ui.Box { h: .Fixed(tall) }) { mut v =>
+            v.spacer("s", .Fixed(x), .Fill)
+            let look = v.style(ui.Style { bg: .Some(rgb(0x211b1b)), border: .Some(rgb(LIT)), border_w: 1.0, radius: 7.0, pad: ui.Insets.all(4.0), clip_children: true })
+            v.col("box", ui.Box { w: .Fixed(420.0), h: .Fill, style: look }) { mut v =>
+                let first = std.num.min(std.num.max(h.mark, 4) - 4, h.shown.len() - n)
+                for i in first..first + n {
+                    let item = h.items[h.shown[i]]
+                    v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(if i == h.mark { rgb(PICKED) } else { ui.Color.clear() }), hover_bg: .Some(rgb(LIT)), radius: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+                        v.on_click(.Hint(i))
+                        v.text("label", item.label, words(mut v, INK, 12.5, ui.FACE_MONO))
+                        v.text_box("detail", item.detail, .Fill, .Fixed(16.0), words(mut v, QUIET, 11.5, ui.FACE_REGULAR))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn input(move e: ui.InputEvent, p: vena.Pane, top: f32, skip: u64, pressed: bool) -> ui.Reply<Msg> {
+    let row = (e.y + top - vena.PAD) / vena.LINE_H
+    let col = std.num.max((e.x - vena.GUTTER) / p.cw, 0.0) + skip.to_f32()
+    let act: vena.Act = match e.kind {
+        .Down { button: .Left, .. } if e.mods.cmd => return .Send(.DefineAt(row, col, p))
+        .Down { button: .Left, clicks } => .Press { row, col, clicks, extend: e.mods.shift }
+        .Move => { if !pressed { return .Pass }; .Drag { row, col } }
+        .Up { button: .Left } | .Cancel => .Release
+        .Wheel { dx, dy, .. } => .Wheel { dx, dy }
+        .Text { text } => .Insert { text: text.clone() }
+        .Focus => .Focus { on: true }
+        .Blur => .Focus { on: false }
+        .Key { key, .. } => { if !takes(key, e.mods) { return .Pass }; .Key { key, mods: e.mods } }
+        _ => return .Pass
+    }
+    .Send(.Act(move act, p))
+}
+
+/// Whether the text wants this key, or leaves it to the window.
+priv fn takes(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.ctrl { return false }
+    match key {
+        .Char { ch } => mods.cmd && (ch == 'a' || ch == 'c' || ch == 'x' || ch == 'v' || ch == 'z' || ch == 'Z' || ch == '/' || (ch == 'y' && !vena.MAC) || (!mods.shift && (ch == '[' || ch == ']')))
+        .Escape | .Insert | .F { .. } | .Hotkey { .. } => false
+        _ => true
+    }
+}

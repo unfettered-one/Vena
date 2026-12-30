@@ -1,0 +1,91 @@
+namespace vena
+
+test "session finds the platform configuration folder and honors VENA_HOME" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("APPDATA", "C:\\Users\\me\\AppData\\Roaming")
+        assert session_path_for(.MacOs) == "/home/me/Library/Application Support/Vena/session.json"
+        assert session_path_for(.Windows) == "C:\\Users\\me\\AppData\\Roaming\\Vena\\session.json"
+        assert session_path_for(.Linux) == "/home/me/.config/vena/session.json"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+        assert session_path_for(.Linux) == "/home/me/.config/vena/session.json"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/elsewhere")
+        assert session_path_for(.Linux) == "/elsewhere/vena/session.json"
+        std.sys.Env.Test.set("VENA_HOME", "custom config")
+        assert session_path_for(.MacOs) == "custom config/session.json"
+        assert session_path_for(.Linux) == "custom config/session.json"
+        assert session_path_for(.Windows) == "custom config\\session.json"
+        assert session_path() == session_path_for(std.os.target())
+    }
+}
+
+test "session uses defaults for missing or broken JSON" {
+    provide { std.sys.MemFs } {
+        let path = "session.json"
+        for text in ["", "{", "[]", r#"{"folder":"lost", "size":"wrong"}"#, "{} {}"] {
+            if !text.is_empty() { std.sys.write_text(path, text)? }
+            let s = Session.load(path)
+            assert s.folder == ""
+            assert s.files.is_empty()
+            assert s.active == 0
+            assert s.side
+            assert !s.term
+            assert s.size == 13.0
+            assert s.recent.is_empty()
+        }
+        std.sys.Fs.write(path, [255])?
+        assert Session.load(path).size == 13.0
+    }
+}
+
+test "session defaults absent fields, ignores unknown fields and clamps settings" {
+    provide { std.sys.MemFs } {
+        let path = "session.json"
+        std.sys.write_text(path, r#"{"files":[{}, {"path":"two", "unknown":true}], "active":9, "size":800, "unknown":{"key":[]}}"#)?
+        let s = Session.load(path)
+        assert s.files.len() == 2
+        assert s.files[0].path == ""
+        assert s.files[0].caret == 0
+        assert s.files[0].top == 0.0
+        assert s.files[1].path == "two"
+        assert s.active == 1
+        assert s.size == 28.0
+        assert s.side
+        std.sys.write_text(path, r#"{"active":9, "size":3}"#)?
+        let small = Session.load(path)
+        assert small.active == 0
+        assert small.size == 9.0
+    }
+}
+
+test "session creates parents, replaces existing JSON and ignores write failures" {
+    provide { std.sys.MemFs } {
+        let path = "config/vena/session.json"
+        Session.store(Session { folder: "old" }, path)
+        assert Session.load(path).folder == "old"
+        Session.store(Session {
+            folder: "/work/é"
+            files: [OpenFile { path: "a\"b", caret: 123, top: 12.5 }, OpenFile { path: "c" }]
+            active: 1
+            side: false
+            term: true
+            size: 19.5
+            recent: ["a\"b", "c"]
+        }, path)
+        let s = Session.load(path)
+        assert s.folder == "/work/é"
+        assert s.files.len() == 2
+        assert s.files[0].path == "a\"b"
+        assert s.files[0].caret == 123
+        assert s.files[0].top == 12.5
+        assert s.files[1].path == "c"
+        assert s.active == 1
+        assert !s.side
+        assert s.term
+        assert s.size == 19.5
+        assert s.recent == ["a\"b", "c"]
+        Session.store(Session {}, "config/vena")
+        Session.store(Session {}, "config/vena/session.json/child.json")
+        assert Session.load(path).folder == "/work/é"
+    }
+}

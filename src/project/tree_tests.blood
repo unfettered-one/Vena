@@ -1,0 +1,156 @@
+namespace vena
+
+priv fn tree_opened(t: Tree) -> Vec<str> {
+    let paths: Vec<str> = []
+    for node in t.nodes {
+        if node.open && node.dir { paths.push(node.path.clone()) }
+    }
+    paths
+}
+
+test "tree sorts visible siblings and leaves out .git and .DS_Store" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/Zulu/nested")?
+        std.sys.Fs.make_dir_all("/p/alpha")?
+        std.sys.Fs.make_dir_all("/p/.git")?
+        std.sys.Fs.write("/p/.DS_Store", [])?
+        std.sys.Fs.write("/p/Beta", [255])?
+        std.sys.Fs.write("/p/apple", [])?
+        std.sys.Fs.write("/p/Äpfel", [])?
+
+        let t = Tree.of("/p")
+        assert t.root == "/p"
+        assert tree_names(t) == ["alpha", "Zulu", "apple", "Beta", "Äpfel"]
+        assert t.nodes[1].path == "/p/Zulu" && t.nodes[1].depth == 0 && t.nodes[1].dir && !t.nodes[1].open
+        assert !t.nodes[2].dir && !t.nodes[2].open
+        assert tree_opened(t).is_empty()
+    }
+}
+
+test "tree toggle inserts direct children and closing drops their visible subtree" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/a/b")?
+        std.sys.Fs.write("/p/a/b/leaf", [])?
+        std.sys.Fs.write("/p/a/X", [])?
+        std.sys.Fs.write("/p/z", [])?
+        let t = Tree.of("/p")
+
+        t.toggle(std.u64.MAX)
+        t.toggle(1)
+        assert tree_names(t) == ["a", "z"]
+        t.toggle(0)
+        assert tree_names(t) == ["a", "b", "X", "z"]
+        assert t.nodes[1].depth == 1 && !t.nodes[1].open
+        t.toggle(1)
+        assert tree_names(t) == ["a", "b", "leaf", "X", "z"]
+        assert t.nodes[2].depth == 2
+        assert tree_opened(t) == ["/p/a", "/p/a/b"]
+        t.toggle(0)
+        assert tree_names(t) == ["a", "z"]
+        assert tree_opened(t).is_empty()
+        t.toggle(0)
+        assert tree_names(t) == ["a", "b", "X", "z"]
+    }
+}
+
+test "tree reveal opens ancestors and returns the visible row" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/a/b")?
+        std.sys.Fs.make_dir_all("/p/a/elsewhere")?
+        std.sys.Fs.make_dir_all("/p/ab")?
+        std.sys.Fs.make_dir_all("/p/.git")?
+        std.sys.Fs.write("/p/a/b/leaf", [])?
+        std.sys.Fs.write("/p/.git/config", [])?
+        let t = Tree.of("/p/")
+
+        assert t.reveal("/p") is .None
+        assert t.reveal("/p-other/a") is .None
+        assert t.reveal("/p/.git/config") is .None
+        assert t.reveal("/p/a/b/") is .Some(1)
+        assert tree_opened(t) == ["/p/a"]
+        assert t.reveal("/p/a/b/leaf") is .Some(2)
+        assert t.nodes[2].path == "/p/a/b/leaf"
+        assert tree_opened(t) == ["/p/a", "/p/a/b"]
+        assert t.reveal("/p/a/b/missing") is .None
+        assert tree_opened(t) == ["/p/a", "/p/a/b"]
+    }
+}
+
+test "tree refresh preserves visible open folders and compares visible rows" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/a/b")?
+        std.sys.Fs.make_dir_all("/p/closed")?
+        std.sys.Fs.write("/p/a/b/old", [])?
+        let t = Tree.of("/p")
+        assert t.reveal("/p/a/b/old") is .Some(2)
+        assert !t.refresh()
+        std.sys.Fs.write("/p/closed/unseen", [])?
+        std.sys.Fs.write("/p/a/b/old", [255])?
+        assert !t.refresh()
+
+        std.sys.Fs.rename("/p/a/b/old", "/p/a/b/new")?
+        std.sys.Fs.make_dir_all("/p/AAA")?
+        assert t.refresh()
+        assert tree_names(t) == ["a", "b", "new", "AAA", "closed"]
+        assert tree_opened(t) == ["/p/a", "/p/a/b"]
+        assert !t.refresh()
+
+        std.sys.Fs.remove_tree("/p/a/b")?
+        std.sys.Fs.write("/p/a/b", [])?
+        assert t.refresh()
+        assert tree_names(t) == ["a", "b", "AAA", "closed"]
+        assert !t.nodes[1].dir && !t.nodes[1].open
+        assert tree_opened(t) == ["/p/a"]
+    }
+}
+
+test "tree lists an unavailable folder as empty" {
+    provide { std.sys.MemFs } {
+        assert Tree.of("/missing").nodes.is_empty()
+        std.sys.Fs.make_dir_all("/p/gone")?
+        let t = Tree.of("/p")
+        std.sys.Fs.remove_tree("/p/gone")?
+        t.toggle(0)
+        assert tree_names(t) == ["gone"]
+        assert tree_opened(t) == ["/p/gone"]
+        assert t.refresh()
+        assert t.nodes.is_empty()
+    }
+}
+
+test "tree shows directory symlinks but only opens one level at a time" {
+    provide { std.sys.MemFs } { tree_symlinks("/p")? }
+}
+
+test "tree reads directory symlinks on the host filesystem" {
+    if std.path.host_flavor() == .Windows { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.with_prefix("vena-tree")?
+        defer { temp.close_quiet() }
+        tree_symlinks(temp.path())?
+    }
+}
+
+priv fn tree_names(t: Tree) -> Vec<str> {
+    let names: Vec<str> = []
+    for node in t.nodes { names.push(node.name.clone()) }
+    names
+}
+
+priv fn tree_symlinks(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.write(std.path.join(root, "file"), [])?
+    std.sys.Fs.symlink(".", std.path.join(root, "back"))?
+    std.sys.Fs.symlink("file", std.path.join(root, "alias"))?
+    std.sys.Fs.symlink("missing", std.path.join(root, "dangling"))?
+    let t = Tree.of(root)
+    assert tree_names(t) == ["back", "alias", "dangling", "file"]
+    assert t.nodes[0].dir && !t.nodes[0].open && !t.nodes[1].dir && !t.nodes[2].dir
+    t.toggle(0)
+    assert tree_names(t) == ["back", "back", "alias", "dangling", "file", "alias", "dangling", "file"]
+    let back = std.path.join(root, "back")
+    assert t.nodes[1].dir && !t.nodes[1].open && t.nodes[1].depth == 1
+    assert tree_opened(t) == [back.clone()]
+    assert !t.refresh()
+    assert t.reveal(std.path.join(back, "file")) is .Some(4)
+}

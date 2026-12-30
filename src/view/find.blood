@@ -1,0 +1,29 @@
+/// The bar that finds and replaces.
+namespace vena.app
+
+priv fn finder(s: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL)), pad: ui.Insets.xy(12.0, 6.0) })
+    v.col("find", ui.Box { h: .Fixed(FIND_H), gap: 6.0, style: st }) { mut v =>
+        let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+        v.row("needle", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
+            let spec = field_look(mut v, s.find.needle.is_empty())
+            v.field("text", "Find", s.find.needle, ui.FieldSpec { w: .Fixed(300.0), ..spec }, { move t => Msg.Needle(move t) })
+            v.on_key(.Enter, ui.Mods {}, .Next(true))
+            v.on_key(.Enter, ui.Mods { shift: true }, .Next(false))
+            mark(mut v, "exact", "Match case", "textformat", s.find.exact, .Exact)
+            mark(mut v, "up", "Previous match", "chevron.up", false, .Next(false))
+            mark(mut v, "down", "Next match", "chevron.down", false, .Next(true))
+            let n = s.find.spans.len()
+            v.text("count", if s.find.needle.is_empty() { "" } else if n == 0 { "Nothing found" } else { "${s.find.at + 1} of $n" }, words(mut v, QUIET, 12.0, ui.FACE_REGULAR))
+            v.space()
+            mark(mut v, "shut", "Close", "xmark", false, .Escape)
+        }
+        v.row("with", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
+            let spec = field_look(mut v, s.find.with_.is_empty())
+            v.field("text", "Replace with", s.find.with_, ui.FieldSpec { w: .Fixed(300.0), ..spec }, { move t => Msg.With(move t) })
+            v.on_key(.Enter, ui.Mods {}, .Swap(false))
+            ui.kit.button(mut v, "one", "Replace", small, .Dark, .Swap(false))
+            ui.kit.button(mut v, "all", "Replace all", small, .Dark, .Swap(true))
+        }
+    }
+}

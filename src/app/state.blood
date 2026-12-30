@@ -1,0 +1,146 @@
+/// What the window holds.
+namespace vena.app
+
+@derive(Copy, Eq)
+pub enum Side { Files, Search }
+
+@derive(Copy, Eq)
+pub enum List { Files, Commands, Line }
+
+/// What waits until the unsaved files are dealt with.
+@derive(Eq)
+pub enum Leave { Tab(u64), Folder(str), App }
+
+@derive(Copy, Eq)
+pub enum Answer { Save, Drop, Stay }
+
+/// What the language server is asked next.
+@derive(Copy, Eq)
+pub enum Want { Items, Define, Describe }
+
+/// What could be typed at the caret.
+pub struct Hints { items: Vec<vena.Item>, shown: Vec<u64> = [], mark: u64 = 0, start: u64 = 0 }
+
+pub enum Msg {
+    Start
+    Beat
+    Quit
+    Do(Command)
+    Act(vena.Act, vena.Pane)
+    DefineAt(f32, f32, vena.Pane)
+    Hint(u64)
+    Tab(u64)
+    Close(u64)
+    Answer(Answer)
+    Show(Side)
+    Row(u64)
+    Slide(f32)
+    Make(str)
+    Made
+    List(List)
+    Query(str)
+    Mark(bool)
+    Pick(u64)
+    Picked
+    Escape
+    Needle(str)
+    With(str)
+    Next(bool)
+    Exact
+    Swap(bool)
+    Seek(str)
+    SeekExact
+    Hit(u64)
+    Term(u64)
+    TermInput(ui.terminal.PaneInput)
+    /// A trackpad scrolls by parts of a line, and the terminal keeps what is left over.
+    TermWheel(ui.InputEvent)
+    TermClose(u64)
+    TermWake
+    Split(f32)
+    Nothing
+}
+
+pub struct Doc {
+    path: str = ""
+    name: str = ""
+    code: vena.Code = vena.Code.of("", "")
+    /// The version of the text that is on disk.
+    saved: u64 = 0
+    ends: vena.Ends = .Lf
+    bom: bool = false
+    stamp: Option<vena.Stamp> = .None
+    /// The file on disk isn't the one that was read.
+    changed: bool = false
+}
+
+pub fn Doc.dirty(d: Doc) -> bool { d.code.version != d.saved }
+
+pub struct Finder {
+    on: bool = false
+    needle: str = ""
+    with_: str = ""
+    exact: bool = false
+    spans: Vec<(u64, u64)> = []
+    at: u64 = 0
+    /// The tab and the revision of its text that `spans` is about.
+    of: Option<(u64, u64)> = .None
+}
+
+pub struct App {
+    folder: str = ""
+    docs: Vec<Doc> = []
+    at: u64 = 0
+    tree: vena.Tree = vena.Tree {}
+    slide: f32 = 0.0
+    side: Side = .Files
+    side_on: bool = true
+    index: vena.Index = vena.Index.of("")
+    search: vena.Search = vena.Search {}
+    slid: f32 = 0.0
+    seek: str = ""
+    seek_exact: bool = false
+    find: Finder = Finder {}
+    list: Option<List> = .None
+    query: str = ""
+    found: Vec<str> = []
+    mark: u64 = 0
+    /// The name of a file or folder that is being made.
+    making: Option<(str, bool)> = .None
+    terms: Vec<vena.Term> = []
+    term_at: u64 = 0
+    term_on: bool = false
+    term_h: f32 = 260.0
+    next_term: u64 = 1
+    recent: Vec<str> = []
+    leave: Option<Leave> = .None
+    /// A file that changed on disk is only written over when it is saved twice.
+    sure: str = ""
+    note: str = ""
+    note_left: u64 = 0
+    untitled: u64 = 0
+    cw: f32 = 7.8
+    metrics: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    win: ui.Size = ui.Size { w: 1240.0, h: 780.0 }
+    now: u64 = 0
+    /// What the main loop does next, because it needs the window or another program.
+    copied: Option<str> = .None
+    pasting: bool = false
+    ask: Option<vena.Ask> = .None
+    fresh: Vec<u64> = []
+    gone: Vec<u64> = []
+    link: Option<str> = .None
+    keep: bool = false
+    want: Option<Want> = .None
+    wait_items: u64 = 0
+    wait_place: u64 = 0
+    wait_text: u64 = 0
+    hints: Option<Hints> = .None
+    problems: Map<str, Vec<vena.Problem>> = Map.new()
+    branch: str = ""
+    /// How git sees each changed file, and the folders above it.
+    marks: Map<str, vena.Mark> = Map.new()
+    git_old: bool = false
+}
+
+const FONT: f32 = 13.0

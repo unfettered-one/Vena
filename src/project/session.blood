@@ -1,0 +1,51 @@
+namespace vena
+
+@derive(std.Json)
+pub struct OpenFile { pub path: str = "", pub caret: u64 = 0, pub top: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct Session {
+    pub folder: str = ""
+    pub files: Vec<OpenFile> = []
+    pub active: u64 = 0
+    pub side: bool = true
+    pub term: bool = false
+    pub size: f64 = 13.0
+    pub recent: Vec<str> = []
+}
+
+pub fn session_path() -> str needs { std.sys.Env } {
+    session_path_for(std.os.target())
+}
+
+priv fn session_path_for(os: std.os.Os) -> str needs { std.sys.Env } {
+    let flavor: std.path.PathFlavor = if os == .Windows { .Windows } else { .Posix }
+    let home = std.sys.Env.var("VENA_HOME") ?? ""
+    let folder = if home.is_empty() {
+        match os {
+            .MacOs => std.path.join(std.sys.home_dir() ?? "", "Library/Application Support/Vena")
+            .Windows => std.path.join_in(flavor, std.sys.Env.var("APPDATA") ?? "", "Vena")
+            _ => {
+                let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+                std.path.join(if config.is_empty() { std.path.join(std.sys.home_dir() ?? "", ".config") } else { config }, "vena")
+            }
+        }
+    } else { home.clone() }
+    std.path.join_in(flavor, folder, "session.json")
+}
+
+pub fn Session.load(path: str) -> Session needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return Session {}
+    }
+    let s = std.json.decode<Session>(text) catch { std.json.Bad { .. } => return Session {} }
+    s.active = if s.files.is_empty() { 0 } else { std.num.min(s.active, s.files.len() - 1) }
+    s.size = std.num.clamp(s.size, 9.0, 28.0)
+    s
+}
+
+pub fn Session.store(s: Session, path: str) needs { std.sys.Fs } {
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    if !dir.is_empty() { std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return } }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(s))) catch { std.sys.IoError { .. } => return }
+}

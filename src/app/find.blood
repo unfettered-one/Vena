@@ -1,0 +1,49 @@
+/// Finds and replaces in the open file.
+namespace vena.app
+
+priv const FIND_MAX: u64 = 100_000
+
+/// Lists the matches again if the text or the tab isn't the one they are from.
+fn App.look(mut s: App) {
+    if !s.find.on || s.at >= s.docs.len() { return }
+    let now = (s.at, s.docs[s.at].code.revision)
+    if s.find.of == .Some(now) { return }
+    s.find.spans = if s.find.needle.is_empty() { [] } else { s.docs[s.at].code.matches(s.find.needle, s.find.exact, FIND_MAX) }
+    s.find.of = .Some(now)
+    s.find.at = std.num.min(s.find.at, std.num.max(s.find.spans.len(), 1) - 1)
+}
+
+fn App.seek_from(mut s: App, r#from: u64, forward: bool) {
+    s.look()
+    let n = s.find.spans.len()
+    if n == 0 || s.at >= s.docs.len() { return }
+    let k: u64 = 0
+    while k < n && s.find.spans[k].0 < r#from { k += 1 }
+    s.find.at = if forward { if k == n { 0 } else { k } } else if k == 0 { n - 1 } else { k - 1 }
+    let (a, b) = s.find.spans[s.find.at]
+    let p = s.pane()
+    s.docs[s.at].code.act(.Select { from: a, to: b }, p)
+}
+
+fn App.refind(mut s: App) {
+    s.find.of = .None
+    if s.at < s.docs.len() { let a = s.docs[s.at].code.selection().0; s.seek_from(a, true) }
+}
+
+fn App.swap(mut s: App, all: bool) {
+    s.look()
+    if s.find.spans.is_empty() || s.at >= s.docs.len() { return }
+    let with_ = s.find.with_.clone()
+    if all {
+        let n = s.find.spans.len()
+        let spans = std.mem.take(mut s.find.spans)
+        s.docs[s.at].code.replace(spans, with_)
+        s.look()
+        s.say("Replaced $n")
+        return
+    }
+    let one = s.find.spans[s.find.at]
+    if s.docs[s.at].code.selection() != one { s.seek_from(s.docs[s.at].code.selection().0, true); return }
+    s.docs[s.at].code.replace([one], with_)
+    s.seek_from(one.0 + with_.len(), true)
+}

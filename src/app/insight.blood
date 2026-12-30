@@ -1,0 +1,100 @@
+/// Hints, problems and definitions from language servers, and marks from git.
+namespace vena.app
+
+priv fn word_byte(b: u8) -> bool { b == '_' || b >= 128 || std.text.is_ascii_alnum(b) }
+
+/// Keeps the hints that fit what is typed so far. The ones that start with it come first.
+fn App.sift(mut s: App) {
+    let .Some(h) = std.mem.replace(mut s.hints, .None) else { return }
+    if s.at >= s.docs.len() { return }
+    let c = s.docs[s.at].code
+    let start = c.caret
+    while start > 0 && word_byte(c.text.byte(start - 1)) { start -= 1 }
+    let typed = std.text.ascii_lower_str("${c.text[start..c.caret]}")
+    if typed.is_empty() && !(start > 0 && c.text.byte(start - 1) == '.') { return }
+    let shown: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for i in 0..h.items.len() {
+        let low = std.text.ascii_lower_str(h.items[i].label)
+        if low.starts_with(typed) { shown.push(i) } else if low.contains(typed) { rest.push(i) }
+        if shown.len() >= 100 { break }
+    }
+    for i in rest { if shown.len() < 100 { shown.push(i) } }
+    if shown.is_empty() || (shown.len() == 1 && h.items[shown[0]].insert == c.text[start..c.caret]) { return }
+    s.hints = .Some(Hints { items: h.items.clone(), shown: move shown, mark: 0, start })
+}
+
+fn App.hint_to(mut s: App, mark: u64) {
+    if std.mem.replace(mut s.hints, .None) is .Some(h) { s.hints = .Some(Hints { mark, items: h.items.clone(), shown: h.shown.clone(), start: h.start }) }
+}
+
+fn App.take_hint(mut s: App, i: u64) {
+    let .Some(h) = std.mem.replace(mut s.hints, .None) else { return }
+    if s.at >= s.docs.len() || i >= h.shown.len() { return }
+    let end = s.docs[s.at].code.caret
+    if h.start > end { return }
+    s.docs[s.at].code.replace([(h.start, end)], h.items[h.shown[i]].insert)
+}
+
+/// Takes what a language server said.
+fn App.hear(mut s: App, move news: vena.LspNews) needs { std.sys.Fs } {
+    match move news {
+        .Problems { path, list } => s.problems.insert(move path, move list)
+        .Items { id, list } => if id == s.wait_items {
+            s.hints = .Some(Hints { items: move list })
+            s.sift()
+        }
+        .Places { id, list } => if id == s.wait_place {
+            if list.is_empty() { s.say("No definition found"); return }
+            if s.open_path(list[0].path) { s.jump(list[0].row, list[0].col) }
+        }
+        .Hover { id, text } => if id == s.wait_text {
+            // Servers answer in Markdown. The bottom row has room for one plain line.
+            let plain: Vec<str> = []
+            for line in text.lines() { if !line.trim().is_empty() && !line.starts_with("```") { plain.push(line.trim().clone()) } }
+            s.say(if plain.is_empty() { "Nothing is known about this" } else { std.text.join(plain, "  ") })
+        }
+        .Ready | .Ended => {}
+    }
+}
+
+/// The problems of the open file.
+pub fn App.trouble(s: App) -> Vec<vena.Problem> {
+    if s.at >= s.docs.len() { return [] }
+    s.problems.lookup(s.docs[s.at].path) ?? []
+}
+
+fn App.next_problem(mut s: App) {
+    let all = s.trouble()
+    if all.is_empty() { s.say("No problems in this file"); return }
+    let c = s.docs[s.at].code
+    let row = c.row_of(c.caret)
+    let here = (row, c.caret - c.line(row).0)
+    let first = (all[0].row, all[0].col)
+    let next: Option<(u64, u64)> = .None
+    for p in all {
+        let at = (p.row, p.col)
+        if at.0 < first.0 || (at.0 == first.0 && at.1 < first.1) { first = at }
+        if !(at.0 > here.0 || (at.0 == here.0 && at.1 > here.1)) { continue }
+        if next is .Some(n) && (n.0 < at.0 || (n.0 == at.0 && n.1 <= at.1)) { continue }
+        next = .Some(at)
+    }
+    let to = next ?? first
+    s.jump(to.0, to.1)
+}
+
+/// Takes what git said, and marks the folders above a changed file too.
+pub fn App.tint(mut s: App, g: vena.Git) {
+    s.branch = g.branch.clone()
+    s.marks = Map.new()
+    g.marks.for_each { name, mark =>
+        let path = vena.join(g.root, name.replace("/", if std.os.target() is .Windows { "\\" } else { "/" }))
+        if path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+        s.marks.insert(path.clone(), mark)
+        let up = vena.dir(path)
+        while up.len() > g.root.len() && !s.marks.contains(up) {
+            s.marks.insert(up.clone(), if mark is .Conflict { .Conflict } else { .Changed })
+            up = vena.dir(up)
+        }
+    }
+}

@@ -1,0 +1,48 @@
+/// Where the parts of the window are, and their names.
+namespace vena.app
+
+const SIDE_W: f32 = 250.0
+const BAR_H: f32 = 38.0
+const STATUS_H: f32 = 24.0
+const ROW_H: f32 = 24.0
+priv const FIND_H: f32 = 74.0
+
+/// A Mac window's own buttons sit in the top left corner.
+priv const LIGHTS_W: f32 = if vena.MAC { 80.0 } else { 8.0 }
+
+/// Where the parts of the window are, for a window of a size.
+@derive(Copy)
+pub struct Lay { side_w: f32, main_w: f32, code_h: f32, rows_h: f32 }
+
+pub fn App.lay(s: App, size: ui.Size) -> Lay {
+    let side_w = if s.side_on { SIDE_W } else { 0.0 }
+    let under = STATUS_H + (if s.term_on { s.term_h } else { 0.0 })
+    let find = if s.find.on { FIND_H } else { 0.0 }
+    Lay {
+        side_w
+        main_w: std.num.max(size.w - side_w, 100.0)
+        code_h: std.num.max(size.h - BAR_H - under - find, 40.0)
+        rows_h: std.num.max(size.h - BAR_H - STATUS_H - 34.0 - (if s.side is .Search { 62.0 } else { 0.0 }), 40.0)
+    }
+}
+
+pub fn App.pane(s: App) -> vena.Pane {
+    let lay = s.lay(s.win)
+    vena.Pane { w: lay.main_w, h: lay.code_h, cw: s.cw }
+}
+
+priv fn main_id() -> ui.Id { ui.key("root").child("body").child("main") }
+
+fn code_id() -> ui.Id { main_id().child("code") }
+
+fn term_id() -> ui.Id { main_id().child("dock").child("term") }
+
+fn find_id() -> ui.Id { main_id().child("find").child("needle").child("text") }
+
+fn seek_id() -> ui.Id { ui.key("root").child("body").child("side").child("seek").child("text") }
+
+fn make_id() -> ui.Id { ui.key("root").child("body").child("side").child("make") }
+
+fn query_id() -> ui.Id { ui.key("root").child("list").child("query") }
+
+fn App.pane_in(s: App, lay: Lay) -> vena.Pane { vena.Pane { w: lay.main_w, h: lay.code_h, cw: s.cw } }

@@ -1,0 +1,611 @@
+namespace vena
+
+@derive(Copy, Eq)
+pub enum Level { Error, Warning, Info, Hint }
+
+pub struct Problem {
+    pub path: str,
+    pub row: u64,
+    pub col: u64,
+    pub end_row: u64,
+    pub end_col: u64,
+    pub level: Level,
+    pub text: str,
+}
+
+pub struct Item { pub label: str, pub detail: str, pub insert: str }
+pub struct Place { pub path: str, pub row: u64, pub col: u64 }
+
+pub enum LspNews {
+    Ready,
+    Problems { path: str, list: Vec<Problem> },
+    Items { id: u64, list: Vec<Item> },
+    Places { id: u64, list: Vec<Place> },
+    Hover { id: u64, text: str },
+    Ended,
+}
+
+pub linear struct Lsp {
+    priv child: std.sys.IoChild,
+    priv folder: str,
+    priv phase: LspPhase,
+    priv input: LspFrames,
+    priv eof: bool,
+    priv output: std.bytes.Bytes,
+    priv written: u64,
+    priv control: std.VecDeque<str>,
+    priv queue: std.VecDeque<LspMessage>,
+    priv docs: Map<str, LspDoc>,
+    priv serial: u64,
+    priv pending: Map<u64, LspQuery>,
+    priv newest: [u64; 3],
+}
+
+@derive(Copy)
+priv struct LspOptions { utf8: bool, incremental: bool, save_text: bool }
+
+@derive(Copy)
+priv enum LspPhase { Starting, Running(LspOptions), Ended }
+
+priv struct LspFrames { bytes: std.bytes.Bytes, at: u64, length: Option<u64> }
+priv enum LspFrame { Waiting, Broken, Body(Vec<u8>) }
+
+priv struct LspDoc { path: str, text: str, starts: Vec<u64>, version: u64 }
+
+@derive(Copy)
+priv struct LspPoint { row: u64, bytes: u64, units: u64 }
+
+@derive(Copy)
+priv enum LspKind { Completion, Definition, Hover }
+
+priv struct LspQuery { kind: LspKind, key: str, version: u64 }
+
+priv enum LspMessage {
+    Notice(str),
+    Change { uri: str, version: u64, text: str, old_end: LspPoint },
+    Save { uri: str, text: str },
+    Query { id: u64, uri: str, point: LspPoint },
+}
+
+pub fn server_for(lang: str) -> Option<Vec<str>> {
+    match lang {
+        "blood" => .Some(["blood", "lsp", "--stdio"]),
+        "ts" | "typescript" | "tsx" | "js" | "javascript" | "jsx" => .Some(["typescript-language-server", "--stdio"]),
+        "python" => .Some(["pyright-langserver", "--stdio"]),
+        "rust" => .Some(["rust-analyzer"]),
+        "go" => .Some(["gopls"]),
+        "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm" | "objective-c" | "objective-cpp" => .Some(["clangd"]),
+        _ => .None,
+    }
+}
+
+pub fn Lsp.start(words: [str], folder: str) -> Lsp needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(words.to_vec())
+    if !std.path.OsPath.from_str(folder).is_absolute() { fail std.sys.io(.Invalid, folder) }
+    cmd.cwd = std.path.normalize_in(std.path.host_flavor(), folder)
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    let workspace = lsp_workspace(cmd.cwd)
+    let root = std.json.encode(lsp_uri(cmd.cwd))
+    let pid = std.sys.Process.pid()
+    let caps = r#"{"general":{"positionEncodings":["utf-8","utf-16"]},"workspace":{"configuration":true,"workspaceFolders":true},"textDocument":{"publishDiagnostics":{"versionSupport":true},"definition":{"linkSupport":true}}}"#
+    let params = "{\"processId\":$pid,\"rootUri\":$root,\"workspaceFolders\":$workspace,\"capabilities\":$caps}"
+    let control = std.VecDeque.new<str>()
+    control.push_back(lsp_call("1", "initialize", params))
+    let child = std.sys.spawn_io(cmd, opts)?
+    Lsp {
+        child: move child, folder: cmd.cwd.clone(), phase: .Starting,
+        input: LspFrames { bytes: std.bytes.Bytes.new(), at: 0, length: .None }, eof: false,
+        output: std.bytes.Bytes.new(), written: 0, control, queue: std.VecDeque.new(), docs: Map.new(),
+        serial: 1, pending: Map.new(), newest: [0, 0, 0],
+    }
+}
+
+pub fn Lsp.stop(move l: Lsp) needs { std.sys.Process } {
+    let Lsp { child, .. } = move l
+    child.abort()
+}
+
+pub fn Lsp.opened(mut l: Lsp, path: str, lang: str, text: str) {
+    if l.phase is .Ended { return }
+    let key = lsp_key(l.folder, path)
+    if l.docs.contains(key) { return }
+    let version = lsp_next(mut l)
+    let uri = std.json.encode(lsp_uri(key))
+    let language = std.json.encode(lsp_language_id(lang, path))
+    let params = "{\"textDocument\":{\"uri\":$uri,\"languageId\":$language,\"version\":$version,\"text\":${std.json.encode(text)}}}"
+    l.queue.push_back(.Notice(lsp_call("", "textDocument/didOpen", params)))
+    l.docs.insert(move key, lsp_doc(path, text, version))
+}
+
+pub fn Lsp.changed(mut l: Lsp, path: str, text: str) {
+    if l.phase is .Ended { return }
+    let key = lsp_key(l.folder, path)
+    let .Some(old) = l.docs.remove(key) else { return }
+    let old_end = lsp_point(old, old.starts.len() - 1, std.u64.MAX)
+    let version = lsp_next(mut l)
+    l.queue.push_back(.Change { uri: lsp_uri(key), version, text: text.clone(), old_end })
+    l.docs.insert(move key, lsp_doc(old.path, text, version))
+}
+
+pub fn Lsp.saved(mut l: Lsp, path: str) {
+    if l.phase is .Ended { return }
+    let key = lsp_key(l.folder, path)
+    let .Some(doc) = l.docs.get_view(key) else { return }
+    l.queue.push_back(.Save { uri: lsp_uri(key), text: doc.text.clone() })
+}
+
+pub fn Lsp.closed(mut l: Lsp, path: str) {
+    if l.phase is .Ended { return }
+    let key = lsp_key(l.folder, path)
+    if l.docs.remove(key) is .None { return }
+    let ident = lsp_ident(lsp_uri(key))
+    l.queue.push_back(.Notice(lsp_call("", "textDocument/didClose", "{\"textDocument\":$ident}")))
+}
+
+pub fn Lsp.complete(mut l: Lsp, path: str, row: u64, col: u64) -> u64 {
+    lsp_ask(mut l, .Completion, path, row, col)
+}
+
+pub fn Lsp.define(mut l: Lsp, path: str, row: u64, col: u64) -> u64 {
+    lsp_ask(mut l, .Definition, path, row, col)
+}
+
+pub fn Lsp.hover(mut l: Lsp, path: str, row: u64, col: u64) -> u64 {
+    lsp_ask(mut l, .Hover, path, row, col)
+}
+
+priv fn lsp_next(mut l: Lsp) -> u64 {
+    l.serial += 1
+    l.serial
+}
+
+priv fn lsp_slot(kind: LspKind) -> u64 {
+    match kind { .Completion => 0, .Definition => 1, .Hover => 2 }
+}
+
+priv fn lsp_ask(mut l: Lsp, kind: LspKind, path: str, row: u64, col: u64) -> u64 {
+    let id = lsp_next(mut l)
+    if l.phase is .Ended { return id }
+    let slot = lsp_slot(kind)
+    let _ = l.pending.remove(l.newest[slot])
+    l.newest[slot] = id
+    let key = lsp_key(l.folder, path)
+    let .Some(doc) = l.docs.get_view(key) else { return id }
+    let query = LspQuery { kind, key: key.clone(), version: doc.version }
+    l.queue.push_back(.Query { id, uri: lsp_uri(key), point: lsp_point(doc, row, col) })
+    l.pending.insert(id, move query)
+    id
+}
+
+priv fn lsp_options(caps: std.json.Cursor) -> LspOptions {
+    let utf8 = (caps.str_or("positionEncoding", "utf-16") ?? "utf-16") == "utf-8"
+    let sync = caps.field("textDocumentSync") catch { std.json.Bad { .. } => return LspOptions { utf8, incremental: false, save_text: false } }
+    let change = try { sync.field("change")?.as_u64()? } catch { std.json.Bad { .. } => 1 }
+    let incremental = (sync.as_u64() ?? change) == 2
+    let save_text = try { sync.field("save")?.bool_or("includeText", false)? } catch { std.json.Bad { .. } => false }
+    LspOptions { utf8, incremental, save_text }
+}
+
+priv fn lsp_language_id(lang: str, path: str) -> str {
+    if path.ends_with(".tsx") { return "typescriptreact" }
+    if path.ends_with(".jsx") { return "javascriptreact" }
+    match lang {
+        "tsx" => "typescriptreact",
+        "jsx" => "javascriptreact",
+        "ts" => "typescript",
+        "js" => "javascript",
+        "h" => "c",
+        "cc" | "hpp" => "cpp",
+        "m" => "objective-c",
+        "mm" => "objective-cpp",
+        _ => lang.clone(),
+    }
+}
+
+priv fn lsp_key(folder: str, path: str) -> str {
+    let flavor = std.path.host_flavor()
+    std.path.normalize_in(flavor, std.path.join_in(flavor, folder, path))
+}
+
+priv fn lsp_uri(path: str) -> str {
+    let out = "file://"
+    if std.path.host_flavor() is .Windows {
+        let slashes = path.replace("\\", "/")
+        if slashes.starts_with("//") {
+            std.enc.push_percent(mut out, slashes[2..slashes.len()], .Path)
+        } else {
+            if !slashes.starts_with("/") { out.push("/") }
+            std.enc.push_percent(mut out, slashes, .Path)
+        }
+    } else {
+        std.enc.push_percent(mut out, path, .Path)
+    }
+    out
+}
+
+priv fn lsp_path(uri: str) -> Option<str> {
+    let url = std.url.parse(uri) catch { std.Malformed { .. } => return .None }
+    if url.scheme != "file" || url.query.is_some() || url.fragment.is_some() { return .None }
+    let path = ""
+    std.url.decode_segment(url.path, mut path) catch { std.Malformed { .. } => return .None }
+    if !path.starts_with("/") || path.contains("\0") { return .None }
+    if std.path.host_flavor() is .Windows {
+        if !url.host.is_empty() { path = "//${url.host}$path" }
+        else if path.len() > 2 && path.byte(2) == ':' { path = path[1..path.len()].clone() }
+    } else if !url.host.is_empty() { return .None }
+    .Some(std.path.normalize_in(std.path.host_flavor(), path))
+}
+
+priv fn lsp_doc(path: str, text: str, version: u64) -> LspDoc {
+    let starts: Vec<u64> = [0]
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' || (text.byte(i) == '\r' && (i + 1 == text.len() || text.byte(i + 1) != '\n')) {
+            starts.push(i + 1)
+        }
+    }
+    LspDoc { path: path.clone(), text: text.clone(), starts, version }
+}
+
+priv fn lsp_line(doc: LspDoc, row: u64) -> (u64, u64) {
+    if row >= doc.starts.len() { return (doc.text.len(), doc.text.len()) }
+    let start = doc.starts[row]
+    let end = doc.text.len()
+    if row + 1 < doc.starts.len() {
+        end = doc.starts[row + 1] - 1
+        if end > start && doc.text.byte(end) == '\n' && doc.text.byte(end - 1) == '\r' { end -= 1 }
+    }
+    (start, end)
+}
+
+priv fn lsp_units(c: std.text.Char) -> u64 {
+    let scalar: u32 = c
+    if scalar > 65535 { 2 } else { 1 }
+}
+
+priv fn lsp_point(doc: LspDoc, row: u64, col: u64) -> LspPoint {
+    let r = std.num.min(row, doc.starts.len() - 1)
+    let (start, end) = lsp_line(doc, r)
+    let at = doc.text.floor_char_boundary(start + std.num.min(col, end - start))
+    let units: u64 = 0
+    let p = start
+    while p < at {
+        let char = std.text.decode_char(doc.text, p)
+        units += lsp_units(char.c)
+        p += char.len
+    }
+    LspPoint { row: r, bytes: at - start, units }
+}
+
+priv fn lsp_byte(doc: LspDoc, utf8: bool, row: u64, col: u64) -> u64 {
+    let (start, end) = lsp_line(doc, row)
+    if utf8 { return doc.text.floor_char_boundary(start + std.num.min(col, end - start)) - start }
+    let p = start
+    let units: u64 = 0
+    while p < end && units < col {
+        let char = std.text.decode_char(doc.text, p)
+        units += lsp_units(char.c)
+        if units > col { break }
+        p += char.len
+    }
+    p - start
+}
+
+priv fn lsp_position(pos: LspPoint, utf8: bool) -> str {
+    let col = if utf8 { pos.bytes } else { pos.units }
+    "{\"line\":${pos.row},\"character\":$col}"
+}
+
+priv fn lsp_call(id: str, method: str, params: str) -> str {
+    let label = if id.is_empty() { "" } else { "\"id\":$id," }
+    "{\"jsonrpc\":\"2.0\",$label\"method\":\"$method\",\"params\":$params}"
+}
+
+priv fn lsp_ident(uri: str) -> str {
+    "{\"uri\":${std.json.encode(uri)}}"
+}
+
+priv fn lsp_current(l: Lsp, query: LspQuery) -> bool {
+    let .Some(doc) = l.docs.get_view(query.key) else { return false }
+    doc.version == query.version
+}
+
+priv fn lsp_message(l: Lsp, opts: LspOptions, msg: LspMessage) -> str {
+    match msg {
+        .Notice(body) => body.clone(),
+        .Change { uri, version, text, old_end } => {
+            let extent = if opts.incremental {
+                "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":${lsp_position(old_end, opts.utf8)}},"
+            } else { "" }
+            let params = "{\"textDocument\":{\"uri\":${std.json.encode(uri)},\"version\":$version},\"contentChanges\":[{$extent\"text\":${std.json.encode(text)}}]}"
+            lsp_call("", "textDocument/didChange", params)
+        },
+        .Save { uri, text } => {
+            let field = if opts.save_text { ",\"text\":${std.json.encode(text)}" } else { "" }
+            lsp_call("", "textDocument/didSave", "{\"textDocument\":${lsp_ident(uri)}$field}")
+        },
+        .Query { id, uri, point } => {
+            let .Some(q) = l.pending.get_view(id) else { return "" }
+            let method = match q.kind {
+                .Completion => "textDocument/completion",
+                .Definition => "textDocument/definition",
+                .Hover => "textDocument/hover",
+            }
+            lsp_call("$id", method, "{\"textDocument\":${lsp_ident(uri)},\"position\":${lsp_position(point, opts.utf8)}}")
+        },
+    }
+}
+
+priv fn lsp_wire(body: str) -> str {
+    "Content-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv fn lsp_header(bytes: [u8]) -> Option<u64> {
+    let header = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+    let size: Option<u64> = .None
+    for line in header.split("\r\n") {
+        let at = line.find(":") catch { NotFound { .. } => return .None }
+        if !std.text.eq_ignore_ascii_case(line[0..at], "Content-Length") { continue }
+        if size.is_some() { return .None }
+        let n = std.num.parse_u64(line[at + 1..line.len()].trim()) catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .None,
+        }
+        if n == 0 || n > 16_777_216 { return .None }
+        size = .Some(n)
+    }
+    size
+}
+
+priv fn lsp_frame(mut input: LspFrames) -> LspFrame {
+    let bytes = input.bytes.view_of()
+    if input.length is .None {
+        let limit = std.num.min(bytes.len, input.at + 8196)
+        let end = std.bytes.find(bytes, input.at, limit, std.bytes.of_str("\r\n\r\n"))
+        if end == limit { return if limit - input.at >= 8196 { .Broken } else { .Waiting } }
+        let .Some(n) = lsp_header(bytes[input.at..end]) else { return .Broken }
+        input.length = .Some(n)
+        input.at = end + 4
+    }
+    let .Some(n) = input.length else { return .Broken }
+    if n > bytes.len - input.at { return .Waiting }
+    let start = input.at
+    input.at += n
+    input.length = .None
+    .Body(bytes[start..input.at].to_vec())
+}
+
+priv fn lsp_end(mut l: Lsp, mut news: Vec<LspNews>) {
+    l.phase = .Ended
+    l.input.bytes.clear()
+    l.queue.clear()
+    l.control.clear()
+    l.pending = Map.new()
+    l.output.clear()
+    news.push(.Ended)
+}
+
+pub fn Lsp.pump(mut l: Lsp, mut news: Vec<LspNews>) {
+    if l.phase is .Ended { return }
+    let polled = false
+    for _ in 0..32 {
+        match lsp_frame(mut l.input) {
+            .Waiting => {
+                if l.eof {
+                    lsp_end(mut l, mut news)
+                    return
+                }
+                if polled { break }
+                // Drain buffered frames before polling so a fast server cannot grow this buffer indefinitely.
+                l.input.bytes.consume(l.input.at)
+                l.input.at = 0
+                let read = l.child.read_stdout_within(mut l.input.bytes, 0) catch {
+                    std.sys.IoError { kind, .. } if kind is .TimedOut || kind is .WouldBlock => break,
+                    std.sys.IoError { .. } => 0,
+                }
+                l.eof = read == 0
+                polled = true
+            },
+            .Broken => {
+                lsp_end(mut l, mut news)
+                return
+            },
+            .Body(body) => {
+                lsp_receive(mut l, body, mut news)
+                if l.phase is .Ended { return }
+            },
+        }
+    }
+    if l.eof { return }
+    lsp_write(mut l) catch { std.sys.IoError { kind, .. } =>
+        if !(kind is .WouldBlock) { l.eof = true }
+    }
+}
+
+priv fn lsp_write(mut l: Lsp) fails { std.sys.IoError } {
+    if l.written == l.output.len() {
+        let body = ""
+        if l.control.pop_front() is .Some(ctrl) { body = ctrl }
+        else if l.phase is .Running(opts) {
+            for _ in 0..32 {
+                let .Some(msg) = l.queue.pop_front() else { return }
+                body = lsp_message(l, opts, msg)
+                if !body.is_empty() { break }
+            }
+        }
+        if body.is_empty() { return }
+        l.output = std.text.into_bytes(lsp_wire(body))
+        l.written = 0
+    }
+    let end = l.written + std.num.min(16_384, l.output.len() - l.written)
+    l.written += l.child.write_some(l.output.view_of()[l.written..end])?
+}
+
+priv fn lsp_receive(mut l: Lsp, body: [u8], mut news: Vec<LspNews>) {
+    lsp_route(mut l, std.json.Cursor.new(body), mut news) catch { std.json.Bad { .. } => return }
+}
+
+priv fn lsp_route(mut l: Lsp, msg: std.json.Cursor, mut news: Vec<LspNews>) fails { std.json.Bad } {
+    let _ = msg.raw()?
+    if msg.opt_str("method")? is .Some(method) {
+        if msg.get_field("id")? is .Some(id) {
+            let raw = std.text.from_utf8_lossy(id.raw()?)
+            l.control.push_back(lsp_answer(l.folder, raw, method, msg))
+        } else if method == "textDocument/publishDiagnostics" && l.phase is .Running(opts) {
+            lsp_problems(l, opts, msg.field("params")?, mut news)?
+        }
+        return
+    }
+    let id = msg.field("id")?.as_u64()?
+    if id == 1 && l.phase is .Starting {
+        let caps = try { msg.field("result")?.field("capabilities")? } catch {
+            std.json.Bad { .. } => {
+                lsp_end(mut l, mut news)
+                return
+            },
+        }
+        let opts = lsp_options(caps)
+        l.phase = .Running(opts)
+        l.control.push_back(lsp_call("", "initialized", "{}"))
+        news.push(.Ready)
+        return
+    }
+    let .Running(opts) = l.phase else { return }
+    let .Some(query) = l.pending.remove(id) else { return }
+    if !lsp_current(l, query) { return }
+    let result = msg.opt_field("result")? ?? std.json.Cursor.new(std.bytes.of_str("null"))
+    match query.kind {
+        .Completion => news.push(.Items { id, list: lsp_items(result) }),
+        .Definition => news.push(.Places { id, list: lsp_places(l, opts, result) }),
+        .Hover => news.push(.Hover { id, text: lsp_hover_text(result) }),
+    }
+}
+
+priv fn lsp_answer(folder: str, id: str, method: str, msg: std.json.Cursor) -> str {
+    let result = match method {
+        "workspace/configuration" => {
+            let items = msg.field("params")?.field("items") catch { std.json.Bad { .. } => return lsp_rpc_error(id, -32602) }
+            "[${lsp_config(mut items)}]"
+        },
+        "workspace/workspaceFolders" => lsp_workspace(folder),
+        "workspace/applyEdit" => r#"{"applied":false}"#,
+        "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" |
+            "window/showMessageRequest" | "workspace/semanticTokens/refresh" | "workspace/inlayHint/refresh" |
+            "workspace/codeLens/refresh" | "workspace/diagnostic/refresh" => "null",
+        _ => return lsp_rpc_error(id, -32601),
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+priv fn lsp_workspace(folder: str) -> str {
+    let name = std.path.file_name_in(std.path.host_flavor(), folder) ?? folder.clone()
+    "[{\"uri\":${std.json.encode(lsp_uri(folder))},\"name\":${std.json.encode(name)}}]"
+}
+
+priv fn lsp_rpc_error(id: str, code: i64) -> str {
+    let msg = if code == -32602 { "Invalid params" } else { "Method not found" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":\"$msg\"}}"
+}
+
+priv fn lsp_config(mut items: std.json.Cursor) -> str {
+    let out = ""
+    while (items.next_elem() ?? .None) is .Some(_) {
+        if !out.is_empty() { out.push(",") }
+        out.push("null")
+    }
+    out
+}
+
+priv fn lsp_pos(pos: std.json.Cursor) -> (u64, u64) fails { std.json.Bad } {
+    (pos.field("line")?.as_u64()?, pos.field("character")?.as_u64()?)
+}
+
+priv fn lsp_problems(l: Lsp, opts: LspOptions, params: std.json.Cursor, mut news: Vec<LspNews>) fails { std.json.Bad } {
+    let uri = params.field("uri")?.as_str()?
+    let .Some(key) = lsp_path(uri) else { return }
+    let doc = l.docs.get_view(key)
+    let path = if doc is .Some(d) { d.path.clone() } else { key.clone() }
+    if params.opt_u64("version")? is .Some(version) {
+        if doc is .Some(d) && d.version != version { return }
+    }
+    let entries = params.field("diagnostics")?
+    let list: Vec<Problem> = []
+    while entries.next_elem()? is .Some(entry) {
+        let item = lsp_problem(l, opts, key, path, entry) catch { std.json.Bad { .. } => continue }
+        list.push(move item)
+    }
+    news.push(.Problems { path, list })
+}
+
+priv fn lsp_problem(l: Lsp, opts: LspOptions, key: str, path: str, entry: std.json.Cursor) -> Problem fails { std.json.Bad } {
+    let range = entry.field("range")?
+    let (row, col) = lsp_pos(range.field("start")?)?
+    let (end_row, end_col) = lsp_pos(range.field("end")?)?
+    let level: Level = match entry.u64_or("severity", 1)? {
+        2 => .Warning,
+        3 => .Info,
+        4 => .Hint,
+        _ => .Error,
+    }
+    Problem {
+        path: path.clone(), row, col: lsp_incoming_byte(l, opts, key, row, col),
+        end_row, end_col: lsp_incoming_byte(l, opts, key, end_row, end_col),
+        level, text: entry.field("message")?.as_str()?,
+    }
+}
+
+priv fn lsp_incoming_byte(l: Lsp, opts: LspOptions, key: str, row: u64, col: u64) -> u64 {
+    if l.docs.get_view(key) is .Some(doc) { lsp_byte(doc, opts.utf8, row, col) } else { col }
+}
+
+priv fn lsp_items(result: std.json.Cursor) -> Vec<Item> {
+    let entries = if (result.kind() ?? .Null) is .Object {
+        result.field("items") catch { std.json.Bad { .. } => return [] }
+    } else { result }
+    let list: Vec<Item> = []
+    while (entries.next_elem() ?? .None) is .Some(entry) {
+        let label = entry.field("label")?.as_str() catch { std.json.Bad { .. } => continue }
+        let detail = entry.str_or("detail", "") ?? ""
+        let insert = try { entry.field("textEdit")?.field("newText")?.as_str()? } catch {
+            std.json.Bad { .. } => entry.str_or("insertText", label) ?? label.clone(),
+        }
+        list.push(Item { label, detail, insert })
+    }
+    list
+}
+
+priv fn lsp_place(l: Lsp, opts: LspOptions, entry: std.json.Cursor) -> Option<Place> fails { std.json.Bad } {
+    let target = entry.opt_str("targetUri")?
+    let uri = target ?? entry.field("uri")?.as_str()?
+    let range = entry.field(if target.is_some() { "targetSelectionRange" } else { "range" })?
+    let (row, col) = lsp_pos(range.field("start")?)?
+    let .Some(key) = lsp_path(uri) else { return .None }
+    let path = if l.docs.get_view(key) is .Some(doc) { doc.path.clone() } else { key.clone() }
+    .Some(Place { path, row, col: lsp_incoming_byte(l, opts, key, row, col) })
+}
+
+priv fn lsp_places(l: Lsp, opts: LspOptions, result: std.json.Cursor) -> Vec<Place> {
+    let list: Vec<Place> = []
+    let entries = result
+    if (result.kind() ?? .Null) is .Array {
+        while (entries.next_elem() ?? .None) is .Some(entry) {
+            if (lsp_place(l, opts, entry) ?? .None) is .Some(place) { list.push(move place) }
+        }
+    } else if (lsp_place(l, opts, result) ?? .None) is .Some(place) { list.push(move place) }
+    list
+}
+
+priv fn lsp_hover_text(result: std.json.Cursor) -> str {
+    let contents = result.field("contents") catch { std.json.Bad { .. } => return "" }
+    if (contents.kind() ?? .Null) is .Array {
+        let parts: Vec<str> = []
+        while (contents.next_elem() ?? .None) is .Some(part) {
+            let text = lsp_markup(part)
+            if !text.is_empty() { parts.push(move text) }
+        }
+        std.text.join(parts, "\n\n")
+    } else { lsp_markup(contents) }
+}
+
+priv fn lsp_markup(part: std.json.Cursor) -> str {
+    part.as_str() ?? (part.str_or("value", "") ?? "")
+}
