@@ -1,0 +1,55 @@
+namespace vena.app
+
+enum Msg { Insert(str), Backspace, Focus }
+
+fn draw(text: str, mut v: ui.View<Msg>) {
+    let theme = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(theme.bg), pad: ui.Insets.all(28.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
+    let panel = v.style(ui.Style {
+        bg: .Some(theme.surface), border: .Some(theme.border), border_w: 1.0,
+        radius: 8.0, pad: ui.Insets.all(16.0), clip_children: true
+    })
+    v.col("window", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("title", "Vena", title)
+        v.stack("scratch", ui.Box { h: .Fill, style: panel }) { mut v =>
+            v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
+                v.col("lines", ui.Box { gap: 2.0 }) { mut v =>
+                    let lines = text.split("\n")
+                    for i in 0..lines.len() {
+                        v.text("$i", lines[i], ui.StyleId.none())
+                    }
+                }
+            }
+        }
+        v.on_input(input)
+        v.text("hint", "Scratch buffer · click to type · changes are not saved", ui.StyleId.none())
+    }
+}
+
+fn input(move event: ui.InputEvent) -> ui.Reply<Msg> {
+    match event.kind {
+        .Down { button: .Left, .. } => .Send(.Focus),
+        .Text { text } => .Send(.Insert(text.clone()))
+        .Key { key: .Space, .. } if !event.mods.cmd && !event.mods.ctrl => .Send(.Insert(" "))
+        .Key { key: .Enter, .. } if !event.mods.cmd && !event.mods.ctrl => .Send(.Insert("\n"))
+        .Key { key: .Backspace, .. } if !event.mods.cmd && !event.mods.ctrl => .Send(.Backspace)
+        _ => .Pass
+    }
+}
+
+fn update(mut text: str, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Insert(added) => text.push(added)
+        .Backspace => {
+            if !text.is_empty() {
+                text = text[0..text.prev_grapheme(text.len())].clone()
+            }
+        }
+        .Focus => cmds.focus(ui.key("window").child("scratch"))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.app.run("Vena", 960.0, 640.0, "", draw, update) }
+}

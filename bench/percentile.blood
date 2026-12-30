@@ -1,0 +1,11 @@
+namespace vena_bench
+
+/// Nearest-rank 95th percentile of an ascending slice; empty returns None.
+pub fn p95_sorted(values: [u64]) -> Option<u64> {
+    let n = values.len()
+    if n == 0 {
+        return .None
+    }
+    let rank = n - n / 20
+    .Some(values[rank - 1])
+}

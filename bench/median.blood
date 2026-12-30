@@ -1,0 +1,17 @@
+namespace vena_bench
+
+/// Median of an already sorted slice. Empty input returns None.
+/// Even-length midpoints convert to f64 before adding, so u64 values cannot overflow.
+pub fn median_sorted(values: [u64]) -> Option<f64> {
+    let n = values.len()
+    if n == 0 {
+        return .None
+    }
+    let mid = n / 2
+    if n % 2 == 1 {
+        return .Some(values[mid].to_f64())
+    }
+    let lo = values[mid - 1].to_f64()
+    let hi = values[mid].to_f64()
+    return .Some((lo + hi) / 2.0)
+}
