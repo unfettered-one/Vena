@@ -44,7 +44,7 @@ pub const COMMANDS: [(Command, str, str); 77] = [
     (.GitUndoCommit, "Undo Last Commit…", ""), (.GitNewWorktree, "Create Worktree…", ""), (.GitOpenWorktree, "Open Worktree…", "")
     (.GitNextChange, "Go to Next Git Change", ""), (.GitPreviousChange, "Go to Previous Git Change", "")
     (.GitOpenRepository, "Open Git Repository…", "")
-    (.Settings, "Settings…", ","), (.ToggleAutoSave, "Toggle Auto Save", "")
+    (.Settings, "Settings…", ","), (.ToggleAutoSave, "Auto Save", "")
 ]
 
 /// The name and the keys of a command.

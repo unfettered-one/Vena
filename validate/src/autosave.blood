@@ -122,8 +122,8 @@ fn relaunch_launch(mut r: Report, p: Spot, base: str) -> str needs { MacKeys, st
     let typed = " // relaunch"
     types(pid, typed)
     r.add("relaunch without a folder: Auto Save is still on", saved_as(p.file, "$base$typed"), missing_text(p.file))
-    command(pid, "toggle auto save")
-    r.add("palette: Toggle Auto Save turns it off", setting_holds(p.home, false))
+    command(pid, "auto save")
+    r.add("palette: Auto Save turns it off", setting_holds(p.home, false))
     press(pid, KEY_Q, CMD)
     r.add("relaunch: quitting a saved file", ends(mut c))
     read(p.file)
