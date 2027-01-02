@@ -1,0 +1,73 @@
+namespace vena
+
+/// The operation a repository is partway through, waiting on a person to finish it.
+@derive(Copy, Eq) pub enum GitOperation { None, Merge, Rebase, CherryPick, Revert }
+
+/// Reads the marker files git leaves behind. No process runs. A read that fails reads as `None`.
+pub fn git_operation(root: str) -> GitOperation needs { std.sys.Fs } {
+    let .Some(gd) = git_dir(root) else { return .None }
+    if there(join(gd, "rebase-merge")) || there(join(gd, "rebase-apply")) { return .Rebase }
+    if there(join(gd, "MERGE_HEAD")) { return .Merge }
+    if there(join(gd, "CHERRY_PICK_HEAD")) { return .CherryPick }
+    if there(join(gd, "REVERT_HEAD")) { return .Revert }
+    .None
+}
+
+/// The git directory of a checkout. A worktree's `.git` is a file that points at it.
+priv fn git_dir(root: str) -> Option<str> needs { std.sys.Fs } {
+    let dot = join(root, ".git")
+    let text: Option<str> = try std.sys.Fs.read_text(dot)
+    if text is .Some(t) { return pointer_target(root, t) }
+    .Some(dot)
+}
+
+@derive(Eq) pub struct GitHeadStamp { pub head: str, pub stamp: Option<Stamp> }
+
+pub fn git_head_stamp(root: str) -> Option<GitHeadStamp> needs { std.sys.Fs } {
+    let .Some(gd) = git_dir(root) else { return .None }
+    let head = join(gd, "HEAD")
+    let text = std.sys.Fs.read_text(head) ?? ""
+    let target: Option<str> = try std.text.strip_prefix(text.trim(), "ref: ")
+    if target is .Some(ref) && ref.starts_with("refs/") && !ref.contains("..") {
+        let common = std.sys.Fs.read_text(join(gd, "commondir")) ?? ""
+        let base = if common.is_empty() { gd.clone() } else if std.path.is_abs_in(std.path.host_flavor(), common.trim()) { common.trim().clone() } else { join(gd, common.trim()) }
+        let loose = stamp(join(base, ref))
+        if loose.is_some() { return .Some(GitHeadStamp { head: text.clone(), stamp: loose }) }
+        let packed = stamp(join(base, "packed-refs"))
+        if packed.is_some() { return .Some(GitHeadStamp { head: text.clone(), stamp: packed }) }
+    }
+    let modified = stamp(head)
+    if text.is_empty() && modified.is_none() { .None } else { .Some(GitHeadStamp { head: text, stamp: modified }) }
+}
+
+@derive(Eq) pub struct GitWatchStamp { pub head: Option<GitHeadStamp>, pub index: Option<Stamp>, pub fetch: Option<Stamp>, pub packed: Option<Stamp> }
+
+/// One value that changes when what `git status` reads changes: HEAD, the index, FETCH_HEAD and packed refs.
+/// None when there is no repository: the git directory cannot be resolved or has no HEAD file.
+/// A missing index, FETCH_HEAD or packed-refs reads as `None` in its own field.
+pub fn git_watch_stamp(root: str) -> Option<GitWatchStamp> needs { std.sys.Fs } {
+    let .Some(gd) = git_dir(root) else { return .None }
+    if !there(join(gd, "HEAD")) { return .None }
+    .Some(GitWatchStamp {
+        head: git_head_stamp(root),
+        index: stamp(join(gd, "index")),
+        fetch: stamp(join(gd, "FETCH_HEAD")),
+        packed: stamp(join(gd, "packed-refs")),
+    })
+}
+
+/// The git directory to watch for a checkout, or `None` when it is not a repository.
+pub fn git_dir_of(root: str) -> Option<str> needs { std.sys.Fs } {
+    if git_watch_stamp(root) is .None { return .None }
+    git_dir(root)
+}
+
+/// The directory a `gitdir: ` pointer names. A relative path is relative to the checkout root.
+priv fn pointer_target(root: str, text: str) -> Option<str> {
+    let rest: Option<str> = try std.text.strip_prefix(text.trim(), "gitdir: ")
+    let .Some(path) = rest else { return .None }
+    let target = path.trim()
+    if target.is_empty() { return .None }
+    let full = if std.path.is_abs_in(std.path.host_flavor(), target) { target.clone() } else { join(root, target) }
+    .Some(std.path.normalize(full))
+}

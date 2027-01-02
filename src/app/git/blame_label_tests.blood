@@ -1,0 +1,28 @@
+namespace vena.app
+
+test "blame label reads yesterday and recent dates" {
+    let oid = "3f2a9c1d"
+    let now: i64 = 1000000
+    assert blame_label(oid, "Ada", now - 86400 - 600, "fix parser", now, false) == "Ada · yesterday · fix parser"
+    assert blame_label(oid, "Ada", now - 120, "fix parser", now, false) == "Ada · 2m ago · fix parser"
+    assert blame_label(oid, "Ada", now - 5, "fix parser", now, false) == "Ada · just now · fix parser"
+}
+
+test "blame label compact drops the subject" {
+    let oid = "3f2a9c1d"
+    let now: i64 = 1000000
+    assert blame_label(oid, "Ada", now - 7200, "fix parser", now, true) == "Ada · 2h ago"
+    assert blame_label(oid, "Ada", now - 120, "", now, false) == "Ada · 2m ago"
+}
+
+test "blame label shows uncommitted change for zero or empty oid" {
+    let now: i64 = 1000000
+    assert blame_label("0000000000000000000000000000000000000000", "Not Committed Yet", now - 5, "wip", now, false) == "Uncommitted change"
+    assert blame_label("", "", 0, "", now, true) == "Uncommitted change"
+}
+
+test "blame label ignores a future date" {
+    let oid = "3f2a9c1d"
+    let now: i64 = 1000000
+    assert blame_label(oid, "Ada", now + 500, "fix parser", now, false) == "Ada · fix parser"
+}

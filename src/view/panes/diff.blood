@@ -58,11 +58,17 @@ priv fn diff_revert_button(mut v: ui.View<Msg>, l: Look, h: u64) {
 }
 
 priv fn diff_row_gutter(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, layout: vena.DiffLayout, i: u64) {
-    if diff_gutter(diff) <= 0.0 { return }
-    v.stack("gutter", ui.Box { w: .Fixed(22.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let hunk = diff.hunk_at(layout, i)
-        if hunk is .Some(h) { diff_revert_button(mut v, l, h) }
-        else { v.spacer("none", .Fixed(1.0), .Fixed(1.0)) }
+    let width = diff_gutter(diff)
+    if width <= 0.0 { return }
+    v.row("gutter", ui.Box { w: .Fixed(width), h: .Fill, align: .Center, justify: .End }) { mut v =>
+        let .Some(h) = diff.hunk_at(layout, i) else { return }
+        if !diff.untracked && diff.from.is_empty() && !diff.old_text.is_empty() && !diff.new_text.is_empty() {
+            let staged = diff.kind is .Staged
+            let st = words(mut v, l.quiet, 13.0, ui.FACE_MEDIUM)
+            v.button_box("stage", if staged { "−" } else { "+" }, .Fixed(22.0), .Fill, st, .DiffStageHunk(h))
+            v.describe(0u8, if staged { "Unstage hunk" } else { "Stage hunk" })
+        }
+        if diff.hunk_ok() { diff_revert_button(mut v, l, h) }
     }
 }
 

@@ -1,0 +1,165 @@
+namespace vena
+
+/// Simulates a lost watch through the production retire path, so the retry schedule can be driven.
+priv fn watcher_fail(mut w: Watcher, now: u64) needs { std.sys.Fs } {
+    if std.mem.replace(mut w.handle, .None) is .Some(old) { watcher_retire(mut w, move old, now) }
+}
+
+/// Pumps until a change is pending or about 2 s pass. Returns whether a change was seen.
+priv fn watcher_wait(mut w: Watcher) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..200 {
+        if Watcher.pump(mut w) { return true }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
+}
+
+/// Pumps for about 300 ms so queued events from an earlier write are flushed and discarded.
+priv fn watcher_settle(mut w: Watcher) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..30 {
+        let _ = Watcher.pump(mut w)
+        std.time.sleep(std.time.millis(10))
+    }
+    let _ = Watcher.changed(mut w)
+}
+
+/// True when no qualifying change arrives for about 300 ms. Used to assert that ignored writes
+/// produce no change.
+priv fn watcher_stays_quiet(mut w: Watcher) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..30 {
+        if Watcher.pump(mut w) { return false }
+        std.time.sleep(std.time.millis(10))
+    }
+    true
+}
+
+test "a new watcher starts dirty" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("vena-watcher-new")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        let git = temp.join("repo/.git")?
+        std.sys.Fs.make_dir_all(std.path.join(git, "refs"))?
+        let w = Watcher.start(root, git)?
+        defer Watcher.drop(move w)
+
+        assert Watcher.changed(mut w)
+        assert !Watcher.changed(mut w)
+    }
+}
+
+test "windows paths qualify case-insensitively, siblings do not" {
+    let root = "C:\\repo"
+    let git = "C:\\repo\\.git"
+    assert watcher_qualifies_in(.Windows, "C:\\repo\\file.txt", root, git)
+    assert watcher_qualifies_in(.Windows, "c:\\REPO\\.GIT\\index", root, git)
+    assert watcher_qualifies_in(.Windows, "C:\\repo\\.git\\refs\\heads\\main", root, git)
+    assert !watcher_qualifies_in(.Windows, "C:\\repo\\.git\\objects\\x", root, git)
+    assert !watcher_qualifies_in(.Windows, "C:\\repo2\\file.txt", root, git)
+    assert !watcher_qualifies_in(.Windows, "C:\\repo\\.git\\HEAD.lock", root, git)
+    assert watcher_qualifies_in(.Posix, "/repo/file.txt", "/repo", "/repo/.git")
+    assert !watcher_qualifies_in(.Posix, "/repo/.git/objects/x", "/repo", "/repo/.git")
+}
+
+test "a missing external git dir fails the start" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("vena-watcher-missing")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        std.sys.Fs.make_dir_all(root)?
+        let git = temp.join("gitdir")?
+        let started: Result<Watcher, std.sys.IoError> = try Watcher.start(root, git)
+        if move started is .Ok(w) {
+            Watcher.drop(move w)
+            assert false
+        }
+    }
+}
+
+test "a lost watch reopens once its deadline passes and stays quiet until then" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("vena-watcher-retry")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        let git = temp.join("repo/.git")?
+        std.sys.Fs.make_dir_all(std.path.join(git, "refs"))?
+        let w = Watcher.start(root, git)?
+        defer Watcher.drop(move w)
+
+        let t0: u64 = 10_000_000_000u64
+        watcher_fail(mut w, t0)
+        assert watcher_pump_at(mut w, t0)
+        assert Watcher.changed(mut w)
+
+        std.sys.Fs.remove_tree(root)?
+        assert !watcher_pump_at(mut w, t0 + 999_999_999u64)
+        assert !watcher_pump_at(mut w, t0 + 1_000_000_000u64)
+        assert !Watcher.changed(mut w)
+
+        std.sys.Fs.make_dir_all(root)?
+        assert !watcher_pump_at(mut w, t0 + 1_999_999_999u64)
+        assert watcher_pump_at(mut w, t0 + 2_000_000_000u64)
+        assert Watcher.changed(mut w)
+        assert !Watcher.changed(mut w)
+
+        std.sys.write_text(std.path.join(root, "a.txt"), "edit\n")?
+        assert watcher_wait(mut w)
+        assert Watcher.changed(mut w)
+    }
+}
+
+test "worktree edits and git state files report changes, git object churn does not" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("vena-watcher")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        let git = temp.join("repo/.git")?
+        std.sys.Fs.make_dir_all(std.path.join(git, "objects"))?
+        std.sys.Fs.make_dir_all(std.path.join(git, "refs"))?
+        std.sys.write_text(std.path.join(git, "index"), "index\n")?
+        let w = Watcher.start(root, git)?
+        defer Watcher.drop(move w)
+        watcher_settle(mut w)
+
+        std.sys.write_text(std.path.join(root, "a.txt"), "edit\n")?
+        assert watcher_wait(mut w)
+        assert Watcher.changed(mut w)
+        assert !Watcher.changed(mut w)
+        watcher_settle(mut w)
+
+        std.sys.write_text(std.path.join(git, "objects/x"), "blob\n")?
+        assert watcher_stays_quiet(mut w)
+        assert !Watcher.changed(mut w)
+
+        std.sys.write_text(std.path.join(git, "index"), "index 2\n")?
+        assert watcher_wait(mut w)
+        assert Watcher.changed(mut w)
+        assert !Watcher.changed(mut w)
+
+    }
+}
+
+test "a git dir outside the worktree is watched for state files only" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("vena-watcher-linked")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        let git = temp.join("gitdir")?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(std.path.join(git, "refs/heads"))?
+        std.sys.write_text(std.path.join(git, "HEAD"), "ref: refs/heads/main\n")?
+        let w = Watcher.start(root, git)?
+        defer Watcher.drop(move w)
+        watcher_settle(mut w)
+
+        std.sys.write_text(std.path.join(git, "refs/heads/main"), "abc\n")?
+        assert watcher_wait(mut w)
+        assert Watcher.changed(mut w)
+        watcher_settle(mut w)
+
+        std.sys.write_text(std.path.join(git, "HEAD.lock"), "x\n")?
+        assert watcher_stays_quiet(mut w)
+        assert !Watcher.changed(mut w)
+
+    }
+}

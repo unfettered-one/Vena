@@ -1,0 +1,39 @@
+namespace vena.app
+
+@derive(Eq)
+struct GutterKey { root: str, oid: str, path: str, stamp: Option<vena.Stamp>, rows: u64, epoch: u64 }
+
+struct GutterPage { key: GutterKey, runs: Vec<vena.GitGutterRun> }
+
+fn App.gutter_key(s: App) -> Option<GutterKey> {
+    if s.git_root.is_empty() || s.git_oid.is_empty() || s.at >= s.docs.len() { return .None }
+    let d = s.docs[s.at]
+    if d.diff.is_some() || d.dirty() || d.path.is_empty() || d.code.text.len() > 1_048_576 { return .None }
+    if !s.marks.contains(d.path) { return .None }
+    let path = git_relative(s.git_root, d.path)
+    if path.is_empty() { return .None }
+    let rows = d.code.starts.len()
+    .Some(GutterKey { root: s.git_root.clone(), oid: s.git_oid.clone(), path, stamp: d.stamp, rows, epoch: s.git_gutter_epoch })
+}
+
+fn App.gutter_runs(s: App) -> Vec<vena.GitGutterRun> {
+    if s.git_gutter is .Some(g) && s.gutter_key() == .Some(g.key.clone()) { return g.runs.clone() }
+    []
+}
+
+fn App.gutter_change(mut s: App, forward: bool) {
+    if s.at >= s.docs.len() { return }
+    if s.docs[s.at].diff.is_some() { s.diff_change(if forward { .Next } else { .Previous }); return }
+    let runs = s.gutter_runs()
+    if runs.is_empty() { s.say("No saved changes in this file"); return }
+    let row = s.docs[s.at].code.row_of(s.docs[s.at].code.caret)
+    let target = if forward {
+        for run in runs { if run.first > row { break run.first } } else { runs[0].first }
+    } else {
+        for i in 0..runs.len() {
+            let run = runs[runs.len() - i - 1]
+            if run.first < row { break run.first }
+        } else { runs[runs.len() - 1].first }
+    }
+    s.jump(target, 0)
+}

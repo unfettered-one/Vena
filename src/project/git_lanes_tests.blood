@@ -1,0 +1,35 @@
+namespace vena
+
+priv fn lane_row(oid: str, parents: [str]) -> GitLaneInput {
+    GitLaneInput { oid: oid.clone(), parents: parents.to_vec() }
+}
+
+priv fn lane_show(gs: Vec<GitLane>) -> str {
+    let s = ""
+    for g in gs {
+        s.push("${g.dot}:")
+        for e in g.edges { s.push("${e.0}>${e.1} ") }
+        s.push("| ")
+    }
+    s
+}
+
+test "straight history stays in lane zero" {
+    let rows = [lane_row("a", ["b"]), lane_row("b", ["c"]), lane_row("c", [])]
+    assert lane_show(git_lanes(rows)) == "0:0>0 | 0:0>0 | 0:| "
+}
+
+test "a merge draws its two edges from the merge lane" {
+    let rows = [
+        lane_row("m", ["a", "b"]),
+        lane_row("a", ["r"]),
+        lane_row("b", ["r"]),
+        lane_row("r", []),
+    ]
+    assert lane_show(git_lanes(rows)) == "0:0>0 0>1 | 0:1>1 0>0 | 1:0>0 1>0 | 0:| "
+}
+
+test "an empty history has no lanes" {
+    let rows: [GitLaneInput] = []
+    assert git_lanes(rows).len() == 0
+}

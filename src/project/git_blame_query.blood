@@ -1,0 +1,23 @@
+namespace vena
+
+pub linear struct GitBlameAsk { ask: GitText }
+
+pub fn GitBlameAsk.start(root: str, path: str, contents: Option<str>, first: u64, last: u64) -> GitBlameAsk needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["-c", "core.quotePath=false", "blame", "--line-porcelain", "-L", "$first,$last"]
+    if contents.is_some() { args.push("--contents"); args.push("-") }
+    args.push("--")
+    args.push(path.clone())
+    GitBlameAsk { ask: GitText.start(root, args, contents)? }
+}
+
+pub fn GitBlameAsk.pump(mut g: GitBlameAsk) -> bool needs { std.sys.Process } { g.ask.pump() }
+
+pub fn GitBlameAsk.finish(move g: GitBlameAsk) -> Option<str> needs { std.sys.Process } {
+    let GitBlameAsk { ask } = move g
+    GitText.finish(move ask)
+}
+
+pub fn GitBlameAsk.drop(move g: GitBlameAsk) needs { std.sys.Process } {
+    let GitBlameAsk { ask } = move g
+    GitText.drop(move ask)
+}

@@ -35,6 +35,33 @@ pub fn App.open_folder(mut s: App, folder: str) needs { std.sys.Fs } {
     s.git_files = []
     s.git_slots = []
     s.git_root = ""
+    s.git_generation += 1
+    s.git_checked = false
+    s.git_head_stamp = .None
+    s.git_watch_stamp = .None
+    s.git_polled = 0
+    s.tree_polled = 0
+    s.tree_old = false
+    s.git_fetched_at = .None
+    s.git_gutter = .None
+    s.git_operation = .None
+    s.git_ahead = 0
+    s.git_behind = 0
+    s.git_oid = ""
+    s.git_upstream = ""
+    s.git_upstream_remote = ""
+    s.git_upstream_ref = ""
+    s.git_remotes = []
+    s.git_pending = .None
+    s.git_running = .None
+    s.git_blame_pages.clear()
+    s.git_detail = .None
+    s.git_history = .None
+    s.git_sync_confirm = false
+    s.git_abort_confirm = false
+    s.git_conflict = .None
+    s.git_choice = .None
+    if s.list is .Some(.Remotes) { s.list = .None }
     s.git_message = ""
     s.git_sel = 0
     s.git_slide = 0.0
@@ -154,6 +181,7 @@ pub fn App.save_as(mut s: App, path: str) needs { std.sys.Fs } {
 
 fn App.drop_doc(mut s: App, i: u64) {
     let _ = s.docs.remove(i) catch { NotFound { .. } => return }
+    s.git_blame_pages.clear()
     if s.at > i || s.at >= s.docs.len() { s.at = if s.at == 0 { 0 } else { s.at - 1 } }
     s.find.of = .None
     s.keep = true
@@ -219,6 +247,10 @@ pub fn App.chosen(mut s: App, ask: vena.Ask, path: Option<str>, mut cmds: ui.Cmd
 /// Looks at what other programs did to the open files.
 fn App.beat(mut s: App) needs { std.sys.Fs } {
     if s.note_left > 0 { s.note_left -= 1; if s.note_left == 0 { s.note = "" } }
+    if !s.git_root.is_empty() && s.now >= s.git_polled.saturating_add(5_000_000_000) {
+        s.git_polled = s.now
+        if s.git_watch_stamp != vena.git_watch_stamp(s.git_root) { s.git_old = true }
+    }
     for i in 0..s.docs.len() {
         let .Some(known) = s.docs[i].stamp else { continue }
         let now = vena.stamp(s.docs[i].path)
@@ -241,8 +273,12 @@ fn App.beat(mut s: App) needs { std.sys.Fs } {
         s.docs[i].stamp = .Some(f.stamp)
         s.docs[i].changed = false
     }
-    if !s.folder.is_empty() && s.tree.refresh() {
-        s.git_old = true
-        if s.index.done { s.index = vena.Index.of(s.folder) }
+    if !s.folder.is_empty() && (s.tree_old || s.now >= s.tree_polled.saturating_add(5_000_000_000)) {
+        s.tree_old = false
+        s.tree_polled = s.now
+        if s.tree.refresh() {
+            s.git_old = true
+            if s.index.done { s.index = vena.Index.of(s.folder) }
+        }
     }
 }

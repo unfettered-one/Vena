@@ -1,0 +1,68 @@
+namespace vena
+
+priv fn gutter_is(r: GitGutterRun, first: u64, end: u64, tone: GitGutterTone) -> bool {
+    r.first == first && r.end == end && r.tone == tone
+}
+
+test "git gutter marks a real unified=0 patch in new-side rows" {
+    let patch = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -2 +2 @@ a\n-b\n+B\n@@ -3,0 +4,2 @@ c\n+new1\n+new2\n@@ -5 +6,0 @@ d\n-e\n@@ -7,0 +9 @@ g\n+h\n"
+    let runs = git_gutter_parse(patch, 9)
+    assert runs.len() == 4
+    assert gutter_is(runs[0], 1, 2, .Modified)
+    assert gutter_is(runs[1], 3, 5, .Added)
+    assert gutter_is(runs[2], 5, 6, .Deleted)
+    assert gutter_is(runs[3], 8, 9, .Added)
+}
+
+test "git gutter anchors deletions at the top and at the last row" {
+    let top = "@@ -1,2 +0,0 @@\n"
+    let mid = "@@ -3,5 +3,0 @@ b\n"
+    let end = "@@ -7 +6,0 @@ f\n"
+    assert git_gutter_parse(top, 0).len() == 0
+    let a = git_gutter_parse(top, 3)
+    assert a.len() == 1 && gutter_is(a[0], 0, 1, .Deleted)
+    let b = git_gutter_parse(mid, 9)
+    assert b.len() == 1 && gutter_is(b[0], 2, 3, .Deleted)
+    let c = git_gutter_parse(end, 5)
+    assert c.len() == 1 && gutter_is(c[0], 4, 5, .Deleted)
+    assert git_gutter_parse(end, 0).len() == 0
+}
+
+test "git gutter reads an omitted length as one row and a file from empty" {
+    let a = git_gutter_parse("@@ -4 +5 @@\n", 9)
+    assert a.len() == 1 && gutter_is(a[0], 4, 5, .Modified)
+    let b = git_gutter_parse("@@ -0,0 +1,3 @@\n", 3)
+    assert b.len() == 1 && gutter_is(b[0], 0, 3, .Added)
+    let c = git_gutter_parse("@@ -2,4 +2,4 @@ a\n", 9)
+    assert c.len() == 1 && gutter_is(c[0], 1, 5, .Modified)
+}
+
+test "git gutter skips malformed headers and keeps the valid ones" {
+    let text = "@@ -x +1 @@\n@@ -1 +1\n@@ +1 -1 @@\n@@ -1,2,3 +1 @@\n@@ -1 +1,-2 @@\n@@ -1 +0,1 @@\n@@ -1 +18446744073709551616 @@\n@@ -18446744073709551616,1 +1 @@\n@@ -1 +1,2 @@\nnot a hunk\n+@@ -1 +9 @@\n"
+    let runs = git_gutter_parse(text, 9)
+    assert runs.len() == 1 && gutter_is(runs[0], 0, 2, .Modified)
+}
+
+test "git gutter does not overflow on huge counts or starts" {
+    let a = git_gutter_parse("@@ -1 +2,18446744073709551615 @@\n", 4)
+    assert a.len() == 1 && gutter_is(a[0], 1, 4, .Modified)
+    assert git_gutter_parse("@@ -1 +18446744073709551615 @@\n", 4).len() == 0
+    let b = git_gutter_parse("@@ -1 +18446744073709551615,0 @@\n", 4)
+    assert b.len() == 1 && gutter_is(b[0], 3, 4, .Deleted)
+}
+
+test "git gutter sorts hunks, merges adjacent runs, and clips overlaps" {
+    let text = "@@ -5 +6,0 @@\n@@ -2 +2 @@\n@@ -2 +2 @@\n@@ -1,0 +3 @@\n@@ -1,0 +1,2 @@\n@@ -1,3 +1,3 @@\n@@ -1,0 +2,2 @@\n"
+    let runs = git_gutter_parse(text, 9)
+    assert runs.len() == 2
+    assert gutter_is(runs[0], 0, 3, .Modified)
+    assert gutter_is(runs[1], 5, 6, .Deleted)
+}
+
+test "git gutter merges adjacent added rows but keeps deletion markers apart" {
+    let runs = git_gutter_parse("@@ -1,0 +1,2 @@\n@@ -4,0 +3 @@\n@@ -2 +5,0 @@\n@@ -6 +6,0 @@\n", 9)
+    assert runs.len() == 3
+    assert gutter_is(runs[0], 0, 3, .Added)
+    assert gutter_is(runs[1], 4, 5, .Deleted)
+    assert gutter_is(runs[2], 5, 6, .Deleted)
+}

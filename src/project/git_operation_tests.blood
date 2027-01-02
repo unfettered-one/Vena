@@ -1,0 +1,125 @@
+namespace vena
+
+test "a checkout reports merge, and a rebase in progress wins over a merge" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/.git")?
+        assert git_operation("/d") == .None
+        std.sys.write_text("/d/.git/MERGE_HEAD", "")?
+        assert git_operation("/d") == .Merge
+        std.sys.Fs.make_dir_all("/d/.git/rebase-merge")?
+        assert git_operation("/d") == .Rebase
+    }
+}
+
+test "a rebase that uses the apply backend is still a rebase" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a/.git/rebase-apply")?
+        assert git_operation("/a") == .Rebase
+    }
+}
+
+test "cherry-pick and revert each read from their own marker" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c/.git")?
+        std.sys.write_text("/c/.git/CHERRY_PICK_HEAD", "")?
+        assert git_operation("/c") == .CherryPick
+        std.sys.Fs.make_dir_all("/r/.git")?
+        std.sys.write_text("/r/.git/REVERT_HEAD", "")?
+        assert git_operation("/r") == .Revert
+    }
+}
+
+test "a worktree's pointer file leads to its own git directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/main/.git/worktrees/w")?
+        std.sys.Fs.make_dir_all("/work/w")?
+        std.sys.write_text("/work/w/.git", "gitdir: ../../main/.git/worktrees/w\n")?
+        assert git_operation("/work/w") == .None
+        std.sys.write_text("/main/.git/worktrees/w/MERGE_HEAD", "")?
+        assert git_operation("/work/w") == .Merge
+        std.sys.Fs.make_dir_all("/main/.git/worktrees/w/rebase-merge")?
+        assert git_operation("/work/w") == .Rebase
+    }
+}
+
+test "an absolute pointer works, and missing or unreadable git files read as none" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/abs/g")?
+        std.sys.write_text("/abs/g/MERGE_HEAD", "")?
+        std.sys.Fs.make_dir_all("/ab")?
+        std.sys.write_text("/ab/.git", "gitdir: /abs/g\n")?
+        assert git_operation("/ab") == .Merge
+        assert git_operation("/absent") == .None
+        std.sys.Fs.make_dir_all("/bad")?
+        std.sys.Fs.write("/bad/.git", [255, 0, 10])?
+        assert git_operation("/bad") == .None
+        std.sys.Fs.make_dir_all("/dangling")?
+        std.sys.write_text("/dangling/.git", "gitdir: /nowhere")?
+        assert git_operation("/dangling") == .None
+    }
+}
+
+test "a worktree sees the loose branch in its common Git directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/main/.git/worktrees/w")?
+        std.sys.Fs.make_dir_all("/main/.git/refs/heads")?
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/work/.git", "gitdir: /main/.git/worktrees/w\n")?
+        std.sys.write_text("/main/.git/worktrees/w/commondir", "../..\n")?
+        std.sys.write_text("/main/.git/worktrees/w/HEAD", "ref: refs/heads/topic\n")?
+        let unborn = git_head_stamp("/work")
+        std.sys.write_text("/main/.git/refs/heads/topic", "1234567890123456789012345678901234567890\n")?
+        let tip = git_head_stamp("/work")
+        assert tip.is_some() && tip != unborn
+        std.sys.write_text("/main/.git/worktrees/w/HEAD", "ref: refs/heads/other\n")?
+        assert git_head_stamp("/work") != tip
+    }
+}
+
+test "the watch stamp moves when the index, FETCH_HEAD or packed refs appear or change" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/.git")?
+        std.sys.write_text("/w/.git/HEAD", "ref: refs/heads/main\n")?
+        let fresh = git_watch_stamp("/w")
+        assert fresh.is_some()
+        std.sys.write_text("/w/.git/index", "x")?
+        let indexed = git_watch_stamp("/w")
+        assert indexed.is_some() && indexed != fresh
+        std.sys.write_text("/w/.git/index", "xy")?
+        assert git_watch_stamp("/w") != indexed
+        let before_fetch = git_watch_stamp("/w")
+        std.sys.write_text("/w/.git/FETCH_HEAD", "abc\n")?
+        let fetched = git_watch_stamp("/w")
+        assert fetched != before_fetch
+        std.sys.write_text("/w/.git/packed-refs", "# pack-refs\n")?
+        assert git_watch_stamp("/w") != fetched
+    }
+}
+
+test "a missing or unresolvable git directory reads as none" {
+    provide { std.sys.MemFs } {
+        assert git_watch_stamp("/nowhere").is_none()
+        std.sys.Fs.make_dir_all("/d/.git")?
+        assert git_watch_stamp("/d").is_none()
+        std.sys.Fs.make_dir_all("/e")?
+        std.sys.write_text("/e/.git", "gitdir: /nowhere\n")?
+        assert git_watch_stamp("/e").is_none()
+    }
+}
+
+test "a worktree's watch stamp reads its index from the worktree git directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/main/.git/worktrees/w")?
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/work/.git", "gitdir: /main/.git/worktrees/w\n")?
+        std.sys.write_text("/main/.git/worktrees/w/commondir", "../..\n")?
+        std.sys.write_text("/main/.git/worktrees/w/HEAD", "ref: refs/heads/main\n")?
+        let before = git_watch_stamp("/work")
+        assert before.is_some()
+        std.sys.write_text("/main/.git/worktrees/w/index", "x")?
+        let after = git_watch_stamp("/work")
+        assert after != before
+        std.sys.write_text("/main/.git/index", "main\n")?
+        assert git_watch_stamp("/work") == after
+    }
+}

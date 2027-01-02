@@ -1,0 +1,124 @@
+namespace vena.app
+
+struct GitChoice {
+    action: GitAction
+    root: str
+    text: str = ""
+    value: str = ""
+    rows: Vec<str> = []
+    loading: bool = false
+    mark: u64 = 0
+}
+
+fn App.open_git_choice(mut s: App, action: GitAction) {
+    if action is .OpenRepository && s.folder.is_empty() { s.say("Open a folder to find repositories"); return }
+    if action != .OpenRepository && s.git_root.is_empty() { s.say("Open a Git repository first"); return }
+    if action != .OpenRepository && (s.git_operation != .None || s.git_conflicts()) { s.say("Finish the current Git operation first"); return }
+    if s.unsaved() > 0 && (action is .SwitchBranch || action is .NewBranch || action is .Stash || action is .ApplyStash || action is .PopStash) {
+        s.say("Save open files before changing the working tree")
+        return
+    }
+    if (action is .Amend || action is .UndoCommit) && !s.can_edit_last_commit() { s.say("The last commit must be local to edit it"); return }
+    let loading = git_choice_list(action)
+    let text = if action is .AddRemote { "origin" } else if action is .Amend { s.git_message.clone() } else { "" }
+    s.git_choice = .Some(GitChoice { action, root: if action is .OpenRepository { s.folder.clone() } else { s.git_root.clone() }, loading, text })
+}
+
+fn git_choice_list(action: GitAction) -> bool {
+    action is .SwitchBranch || action is .ApplyStash || action is .PopStash || action is .OpenWorktree || action is .OpenRepository
+}
+
+fn App.repositories(s: App) -> Vec<str> needs { std.sys.Fs } {
+    let rows: Vec<str> = []
+    if !s.git_root.is_empty() { rows.push(s.git_root.clone()) }
+    for node in s.tree.nodes {
+        if node.dir && !rows.contains(node.path) && vena.there(vena.join(node.path, ".git")) { rows.push(node.path.clone()) }
+    }
+    for folder in s.projects {
+        if !rows.contains(folder) && vena.there(vena.join(folder, ".git")) { rows.push(folder.clone()) }
+    }
+    rows
+}
+
+fn git_choice_words(action: GitAction) -> Vec<str> {
+    if action is .SwitchBranch { ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"] }
+    else if action is .OpenWorktree { ["worktree", "list", "--porcelain", "-z"] }
+    else { ["stash", "list", "--format=%gd%x09%gs"] }
+}
+
+fn App.finish_git_choice(mut s: App, action: GitAction, root: str, output: Option<str>) {
+    let .Some(choice) = s.git_choice else { return }
+    if choice.action != action || choice.root != root { return }
+    let rows: Vec<str> = []
+    if action is .OpenWorktree {
+        for line in (output ?? "").split("\0") { if line.starts_with("worktree ") { rows.push(line[9..].clone()) } }
+    } else { rows = (output ?? "").lines().filter { line => !line.is_empty() } }
+    s.git_choice = .Some(GitChoice { rows: move rows, loading: false, ..choice.clone() })
+    if output.is_none() { s.say("The list couldn't be loaded") }
+}
+
+fn App.set_git_choice(mut s: App, move text: str, second: bool) {
+    let .Some(choice) = std.mem.replace(mut s.git_choice, .None) else { return }
+    s.git_choice = .Some(if second { GitChoice { value: move text, ..choice } } else { GitChoice { text: move text, mark: 0, ..choice } })
+}
+
+fn git_choice_rows(choice: GitChoice) -> Vec<str> {
+    let q = std.text.ascii_lower_str(choice.text.trim())
+    if q.is_empty() { return choice.rows.clone() }
+    choice.rows.filter { row => std.text.ascii_lower_str(row).contains(q) }
+}
+
+fn App.mark_git_choice(mut s: App, down: bool) {
+    let .Some(choice) = s.git_choice else { return }
+    let n = git_choice_rows(choice).len()
+    if n == 0 { return }
+    s.git_choice = .Some(GitChoice { mark: if down { (choice.mark + 1) % n } else { (choice.mark + n - 1) % n }, ..choice.clone() })
+}
+
+fn App.take_git_choice(mut s: App, picked: Option<u64>) -> Option<str> {
+    let .Some(choice) = s.git_choice.clone() else { return .None }
+    if choice.loading || s.git_running.is_some() || (choice.root != s.git_root && choice.action != .OpenRepository) { return .None }
+    let action = choice.action
+    let name = choice.text.trim().clone()
+    let args: Vec<str> = []
+    match action {
+        .SwitchBranch | .ApplyStash | .PopStash | .OpenWorktree | .OpenRepository => {
+            let rows = git_choice_rows(choice)
+            let i = picked ?? choice.mark
+            if i >= rows.len() { return .None }
+            if action is .OpenWorktree || action is .OpenRepository { s.git_choice = .None; return .Some(rows[i].clone()) }
+            if action is .SwitchBranch { args = ["switch", "--", rows[i].clone()] }
+            else {
+                let row: Option<std.text.Pair> = try std.text.split_once(rows[i], "\t")
+                let .Some(stash) = row else { return .None }
+                args = ["stash", if action is .ApplyStash { "apply" } else { "pop" }, "--", stash.before.clone()]
+            }
+        },
+        .AddRemote => {
+            let url = choice.value.trim().clone()
+            if name.is_empty() || url.is_empty() { return .None }
+            args = ["remote", "add", "--", name.clone(), url.clone()]
+        },
+        .NewBranch => { if name.is_empty() || name.starts_with("-") { return .None }; args = ["switch", "-c", name.clone()] },
+        .NewTag => { if name.is_empty() { return .None }; args = ["tag", "--", name.clone()] },
+        .Stash => { args = ["stash", "push", "--include-untracked"]; if !name.is_empty() { args.push("-m"); args.push(name.clone()) } },
+        .NewWorktree => {
+            let path = choice.value.trim().clone()
+            if name.is_empty() || path.is_empty() || name.starts_with("-") { return .None }
+            args = ["worktree", "add", "-b", name.clone(), "--", path.clone()]
+        },
+        .Amend => {
+            if !s.can_edit_last_commit() { return .None }
+            args = if name.is_empty() { ["commit", "--amend", "--no-edit"] } else { ["commit", "--amend", "-m", name.clone()] }
+        },
+        .UndoCommit => {
+            if !s.can_edit_last_commit() { return .None }
+            args = ["reset", "--soft", "HEAD^1"]
+        },
+        .RevertCommit => { args = ["revert", "--no-edit", "--", choice.value.clone()] },
+        _ => return .None,
+    }
+    s.git_choice = .None
+    s.queue_git(action, move args, [])
+    .None
+}

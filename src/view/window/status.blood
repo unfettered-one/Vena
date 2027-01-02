@@ -6,10 +6,19 @@ priv fn status(s: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.xy(12.0, 0.0) })
     v.row("status", ui.Box { h: .Fixed(STATUS_H), gap: 12.0, align: .Center, style: st }) { mut v =>
         let quiet = words(mut v, s.look.quiet, 11.0, ui.FACE_REGULAR)
+        let action_style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(s.look.lit), pressed_bg: .Some(s.look.here), color: .Some(s.look.quiet), font: app_font(11.0, ui.FACE_REGULAR) })
         if !s.branch.is_empty() {
             v.row("branch", ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
                 v.system_symbol("s", "arrow.triangle.branch", 12.0, 10.0, 1u8, .Color { color: s.look.quiet })
-                v.text("name", s.branch, quiet)
+                v.button_styled("name", s.branch, action_style, .GitRun(.SwitchBranch))
+                v.describe(0u8, "Switch branch")
+                let action = s.remote_action()
+                if s.git_running is .Some(running) { v.text("busy", git_busy_text(running), quiet) }
+                else if action != .None {
+                    let label = if action is .Publish { "Publish" } else { s.git_counts() }
+                    v.button_styled("remote", label, action_style, .GitRun(action))
+                    v.describe(0u8, "${s.git_action_text(action)}. ${s.git_fetch_label()}")
+                }
             }
         }
         if s.at < s.docs.len() && s.docs[s.at].diff is .Some(diff) {
@@ -34,6 +43,12 @@ priv fn status(s: App, mut v: ui.View<Msg>) {
         if s.at >= s.docs.len() { return }
         let d = s.docs[s.at]
         let row = d.code.row_of(d.code.caret)
+        let pane = s.pane()
+        let skip = (d.code.left / pane.cw).to_u64()
+        if blame_line_x(d.code, row, pane, skip).is_none() && s.active_blame() is .Some(info) {
+            v.button_box("blame", s.blame_text(info, true), .Fixed(130.0), .Fixed(16.0), action_style, .GitLineDetails)
+            v.describe(0u8, "Show line commit details")
+        }
         if !bad.is_empty() {
             v.row("bad", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
                 v.on_click(.Do(.ShowProblems))

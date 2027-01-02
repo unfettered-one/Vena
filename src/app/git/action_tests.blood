@@ -1,0 +1,30 @@
+namespace vena.app
+
+test "a detached or unborn branch cannot be pushed" {
+    let app = App { git_upstream: "origin/topic", git_ahead: 2, git_remotes: ["origin"] }
+    assert app.remote_action() == .None
+    app.git_oid = "abc"
+    app.branch = "(detached)"
+    assert app.remote_action() == .None
+}
+
+test "tracking remote action uses ahead and behind counts" {
+    assert git_remote_action(.Upstream { ahead: 2, behind: 3 }) == .Sync
+    assert git_remote_action(.Upstream { ahead: 1, behind: 0 }) == .Push
+    assert git_remote_action(.Upstream { ahead: 0, behind: 4 }) == .Pull
+    assert git_remote_action(.Upstream { ahead: 0, behind: 0 }) == .None
+}
+
+test "only a branch with a remote can be published" {
+    let app = App { branch: "topic", git_oid: "abc" }
+    assert app.remote_action() == .None
+    app.git_remotes = ["origin"]
+    assert app.remote_action() == .Publish
+}
+
+test "primary action commits staged work and still offers push separately" {
+    assert git_primary_action(.Staged, .Pull) == .Commit
+    assert git_primary_action(.Unstaged, .Push) == .Push
+    assert git_primary_action(.Unstaged, .None) == .Commit
+    assert git_primary_action(.Clean, .None) == .None
+}

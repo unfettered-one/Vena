@@ -1,0 +1,30 @@
+/// Blame label text for the last commit that touched a line.
+namespace vena.app
+
+fn blame_is_zero_oid(oid: str) -> bool {
+    if oid.is_empty() { return true }
+    for i in 0..oid.len() {
+        if oid.byte(i) != '0' { return false }
+    }
+    true
+}
+
+fn blame_ago(time: i64, now: i64) -> str {
+    let d = now - time
+    if d < 60 { return "just now" }
+    if d < 3600 { return "${d / 60}m ago" }
+    if d < 86400 { return "${d / 3600}h ago" }
+    if d < 172800 { return "yesterday" }
+    if d < 604800 { return "${d / 86400}d ago" }
+    if d < 2592000 { return "${d / 604800}w ago" }
+    if d < 31536000 { return "${d / 2592000}mo ago" }
+    "${d / 31536000}y ago"
+}
+
+fn blame_label(oid: str, author: str, time: i64, subject: str, now: i64, compact: bool) -> str {
+    if blame_is_zero_oid(oid) { return "Uncommitted change" }
+    let out = author.clone()
+    if time <= now { out = "$out · ${blame_ago(time, now)}" }
+    if !compact && !subject.is_empty() { out = "$out · $subject" }
+    out
+}

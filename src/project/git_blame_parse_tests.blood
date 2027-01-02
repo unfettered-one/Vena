@@ -1,0 +1,38 @@
+namespace vena
+
+test "blame maps zero-based rows and keeps names and subjects" {
+    let out = "3f2a9c1d8e7b6a5f4e3d2c1b0a99887766554433 4 1 2\n"
+    out.push("author Ada Lovelace\nauthor-mail <ada@example.com>\nauthor-time 1700000000\nauthor-tz +0000\n")
+    out.push("committer Ada Lovelace\ncommitter-time 1700000000\ncommitter-tz +0000\n")
+    out.push("summary fix: keep café names\nfilename src/café.blood\n\tlet x = 1\n")
+    out.push("3f2a9c1d8e7b6a5f4e3d2c1b0a99887766554433 5 2\n")
+    out.push("author Ada Lovelace\nauthor-time 1700000000\nsummary fix: keep café names\nfilename src/café.blood\n\tlet y = 2\n")
+    let lines = git_blame_parse(out)
+    assert lines.len() == 2
+    assert lines[0].row == 0 && lines[1].row == 1
+    assert lines[0].oid == "3f2a9c1d8e7b6a5f4e3d2c1b0a99887766554433"
+    assert lines[0].author == "Ada Lovelace" && lines[0].time == 1700000000
+    assert lines[0].subject == "fix: keep café names"
+}
+
+test "blame maps a zero object id to empty fields and zero time" {
+    let zero40 = "0000000000000000000000000000000000000000"
+    let zero64 = "0000000000000000000000000000000000000000000000000000000000000000"
+    let out = "${zero40} 1 1 1\nauthor Not Committed Yet\nauthor-time 1700000001\nsummary Not Committed Yet\n\tnew line\n"
+    out.push("${zero64} 2 2 1\nauthor Not Committed Yet\nauthor-time 1700000002\nsummary Not Committed Yet\n\tanother\n")
+    let lines = git_blame_parse(out)
+    assert lines.len() == 2
+    for line in lines {
+        assert line.oid == "" && line.author == "" && line.subject == "" && line.time == 0
+    }
+    assert lines[0].row == 0 && lines[1].row == 1
+}
+
+test "blame drops records without a terminator or a valid header" {
+    let out = "3f2a9c1d8e7b6a5f4e3d2c1b0a99887766554433 1 1 1\nauthor Ada\nsummary unfinished\n"
+    out.push("3f2a9c1d8e7b6a5f4e3d2c1b0a99887766554433 3 0 1\nauthor Ada\n\tno final line\n")
+    out.push("3f2a9c1d8e7b6a5f4e3d2c1b0a99887766554433 4 4 1\nauthor Linus\nsummary kept\n\tkept line\n")
+    let lines = git_blame_parse(out)
+    assert lines.len() == 1
+    assert lines[0].row == 3 && lines[0].author == "Linus" && lines[0].subject == "kept"
+}

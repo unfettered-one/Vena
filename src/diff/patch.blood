@@ -1,0 +1,104 @@
+namespace vena
+
+const PATCH_CONTEXT: u64 = 3
+
+priv fn patch_path_ok(p: str) -> bool {
+    if p.is_empty() || p.starts_with("/") { return false }
+    for i in 0..p.len() {
+        let b = p.byte(i)
+        if b < 32 || b == 127 || b == '"' || b == '\\' { return false }
+    }
+    true
+}
+
+priv fn patch_text_ok(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        if text.byte(i) == 0 { return false }
+    }
+    true
+}
+
+// Same line split as Diff.old_line and Diff.new_line.
+priv fn patch_line_count(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { n += 1 }
+    }
+    if text.byte(text.len() - 1) != '\n' { n += 1 }
+    n
+}
+
+// Unified patch for one hunk with up to three equal lines of context per side.
+// Context stops at the neighbouring hunks, so the patch carries only this hunk.
+// Feed it to `git apply --cached` for a working hunk, and to
+// `git apply --cached --reverse` for a staged one.
+// Returns None for renames, adds, deletes, binary text, untracked files, and
+// paths that could not be written as a plain header. Also returns None when the
+// context would reach a side that lacks a final newline.
+pub fn Diff.hunk_patch(d: Diff, h: u64) -> Option<str> {
+    if !(d.kind == .Working || d.kind == .Staged) || d.untracked || !d.from.is_empty() { return .None }
+    if d.root.is_empty() || !patch_path_ok(d.path) { return .None }
+    if h >= d.hunks.len() { return .None }
+    if !patch_text_ok(d.old_text) || !patch_text_ok(d.new_text) { return .None }
+    let old_n = patch_line_count(d.old_text)
+    let new_n = patch_line_count(d.new_text)
+    let hk = d.hunks[h]
+    if hk.old_start + hk.old_len > old_n || hk.new_start + hk.new_len > new_n { return .None }
+    if hk.old_len + hk.new_len == 0 { return .None }
+
+    let prev_old: u64 = 0
+    let prev_new: u64 = 0
+    let next_old = old_n
+    let next_new = new_n
+    if h > 0 {
+        prev_old = d.hunks[h - 1].old_start + d.hunks[h - 1].old_len
+        prev_new = d.hunks[h - 1].new_start + d.hunks[h - 1].new_len
+    }
+    if h + 1 < d.hunks.len() {
+        next_old = d.hunks[h + 1].old_start
+        next_new = d.hunks[h + 1].new_start
+    }
+    let end_old = hk.old_start + hk.old_len
+    let end_new = hk.new_start + hk.new_len
+    let before = std.num.min(PATCH_CONTEXT, std.num.min(hk.old_start - prev_old, hk.new_start - prev_new))
+    let after = std.num.min(PATCH_CONTEXT, std.num.min(next_old - end_old, next_new - end_new))
+
+    let first_old = hk.old_start - before
+    let first_new = hk.new_start - before
+    let count_old = hk.old_len + before + after
+    let count_new = hk.new_len + before + after
+    if count_old == 0 || count_new == 0 { return .None }
+
+    // A context line cannot show a side that lacks its final newline.
+    if d.old_text.byte(d.old_text.len() - 1) != '\n' && first_old + count_old == old_n { return .None }
+    if d.new_text.byte(d.new_text.len() - 1) != '\n' && first_new + count_new == new_n { return .None }
+
+    let path = d.path.clone()
+    let tab = if path.contains(" ") { "\t" } else { "" }
+    let out = "diff --git a/$path b/$path\n"
+    out.push("--- a/$path$tab\n")
+    out.push("+++ b/$path$tab\n")
+    out.push("@@ -${first_old + 1},$count_old +${first_new + 1},$count_new @@\n")
+    for k in 0..before {
+        out.push(" ")
+        out.push(d.old_line(first_old + k))
+        out.push("\n")
+    }
+    for k in 0..hk.old_len {
+        out.push("-")
+        out.push(d.old_line(hk.old_start + k))
+        out.push("\n")
+    }
+    for k in 0..hk.new_len {
+        out.push("+")
+        out.push(d.new_line(hk.new_start + k))
+        out.push("\n")
+    }
+    for k in 0..after {
+        out.push(" ")
+        out.push(d.old_line(end_old + k))
+        out.push("\n")
+    }
+    .Some(move out)
+}

@@ -8,7 +8,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             v.space()
             mark(mut v, l, "files", "Files", "folder", s.side is .Files, .Show(.Files))
             mark(mut v, l, "search", "Search in folder", "magnifyingglass", s.side is .Search, .Show(.Search))
-            mark(mut v, l, "source", "Source Control", "arrow.triangle.branch", s.side is .Source, .Show(.Source))
+            mark_dot(mut v, l, "source", "Source Control", "arrow.triangle.branch", s.side is .Source, source_dot(s, l), .Show(.Source))
             mark(mut v, l, "problems", "Problems", "exclamationmark.triangle", s.side is .Problems, .Show(.Problems))
             mark(mut v, l, "hide", "Hide the sidebar", "sidebar.left", false, .Do(.ToggleSide))
         }
@@ -27,10 +27,19 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
                 mark(mut v, l, "fold", "Close all folders", "arrow.down.right.and.arrow.up.left", false, .Do(.CollapseAll))
             }
             if s.side is .Source {
+                let counts = s.git_counts()
+                if !counts.is_empty() {
+                    v.text("counts", counts, words(mut v, l.quiet, 10.5, ui.FACE_REGULAR))
+                    v.describe(0u8, "${s.git_ahead} outgoing, ${s.git_behind} incoming. ${s.git_fetch_label()}")
+                }
+                if s.git_root != "" { mark(mut v, l, "history", "Toggle Git History", "clock.arrow.circlepath", s.git_history.is_some(), .GitHistoryToggle) }
                 mark(mut v, l, "refresh", "Refresh", "arrow.clockwise", false, .GitRefresh)
             }
         }
-        if s.side is .Search { seeker(s, mut v) } else if s.side is .Source { git_form(s, mut v) }
+        if s.side is .Search { seeker(s, mut v) }
+        else if s.side is .Source {
+            if s.git_history is .Some(h) { git_history_header(s, mut v, h) } else { git_form(s, mut v) }
+        }
         rows(s, mut v, lay)
         if s.side is .Files {
             v.row("sift", ui.Box { h: .Fixed(SIFT_H), align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
@@ -38,6 +47,12 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             }
         }
     }
+}
+
+/// The dot on the Source Control icon: red when a file conflicts, amber when anything else changed.
+priv fn source_dot(s: App, l: Look) -> Option<ui.Color> {
+    if s.git_conflicts() { return .Some(l.bad) }
+    if s.git_staged_count() > 0 || s.git_unstaged_count() > 0 { .Some(l.warn) } else { .None }
 }
 
 /// One pointer handler covers the list, so a file drag can cross rows.
@@ -55,22 +70,25 @@ priv fn rows(s: App, mut v: ui.View<Msg>, lay: Lay) {
                     .Files => match s.row(i) { .Make => maker(s, mut v), .Node(k) => node(s, mut v, i, k) }
                     .Search => hit(s, mut v, i)
                     .Problems => problem_hit(s, mut v, i)
-                    .Source => source_row(s, mut v, i)
+                    .Source => if s.git_history is .Some(h) { git_history_row(s, mut v, h, i) } else { source_row(s, mut v, i) }
                 }
             }
         }
         if s.side is .Source && count == 0 {
             v.col("none", ui.Box { h: .Fixed(90.0), align: .Center, justify: .Center }) { mut v =>
-                v.text("t", if s.git_root.is_empty() { "Not a Git folder" } else { "No changes" }, words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR))
+                let empty = if s.git_history is .Some(h) { if h.ready { "No commits" } else { "Loading commits…" } }
+                    else if s.git_root.is_empty() { "Not a Git folder" } else { "No changes" }
+                v.text("t", empty, words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR))
             }
         }
     }
     let typed: Option<u64> = if s.files.making is .Some(m) { if m.old.is_empty() { s.make_row() } else { s.tree.find(m.old) } } else { .None }
     let (side, over, held) = (s.side, if s.side is .Source { s.git_over } else { s.files.over }, s.files.carry is .Some(_))
-    v.on_input({ move e => rows_input(move e, side, top, count, typed, over, held) })
+    let git_history = s.git_history.is_some()
+    v.on_input({ move e => rows_input(move e, side, top, count, typed, over, held, git_history) })
 }
 
-priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, typed: Option<u64>, over: Option<u64>, held: bool) -> ui.Reply<Msg> {
+priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, typed: Option<u64>, over: Option<u64>, held: bool, git_history: bool) -> ui.Reply<Msg> {
     let i = if e.y + top < 0.0 { 0 } else { ((e.y + top) / ROW_H).to_u64() }
     let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
     match (side, e.kind) {
@@ -93,7 +111,7 @@ priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, type
         (.Files, .Blur) => .Send(.TreeFocus(false))
         (.Files, .Key { key, .. }) if tree_takes(key, e.mods) => .Send(.TreeKey(key, e.mods))
         (.Files, .Text { text }) => .Send(.TreeLetter(text.clone()))
-        (.Source, .Key { key, .. }) => .Send(.GitKey(key, e.mods))
+        (.Source, .Key { key, .. }) if !git_history => .Send(.GitKey(key, e.mods))
         _ => .Pass
     }
 }

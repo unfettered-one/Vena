@@ -46,11 +46,13 @@ fn has_child(pid: u64, text: str) -> bool needs { std.sys.Process, std.sys.Clock
     false
 }
 
-struct Spot { app: str, home: str, folder: str, file: str }
+struct Spot { app: str, home: str, folder: str, file: str, env: Vec<str> = [] }
 
 fn Spot.start(p: Spot, args: Vec<str>, settle_ms: i64 = 3000) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     // `env` turns into the app, so this child is the app itself.
-    let words: Vec<str> = ["/usr/bin/env", "VENA_HOME=${p.home}", p.app.clone()]
+    let words: Vec<str> = ["/usr/bin/env", "VENA_HOME=${p.home}"]
+    for e in p.env { words.push(e.clone()) }
+    words.push(p.app.clone())
     for a in args { words.push(a.clone()) }
     let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false
@@ -89,7 +91,7 @@ fn command(pid: u64, name: str) needs { MacKeys, std.sys.Clock } {
 
 fn git_until_has(root: str, words: Vec<str>, needle: str) -> bool needs { std.sys.Process, std.sys.Clock } {
     for _ in 0..60 {
-        if git_run(root, words.clone()).contains(needle) { return true }
+        if git_run(root, words).contains(needle) { return true }
         wait(100)
     }
     false
@@ -105,7 +107,7 @@ fn git_until_clean(root: str) -> bool needs { std.sys.Process, std.sys.Clock } {
 
 fn git_until_none(root: str, words: Vec<str>, needles: [str]) -> bool needs { std.sys.Process, std.sys.Clock } {
     for _ in 0..60 {
-        let out = git_run(root, words.clone())
+        let out = git_run(root, words)
         let found = false
         for n in needles { if out.contains(n) { found = true } }
         if !found { return true }
@@ -124,6 +126,8 @@ fn git_run(root: str, words: Vec<str>) -> str needs { std.sys.Process } {
 fn git_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let root = "$at/gitproj"
     let home = "$at/git-home"
+    let remote = "$at/git-remote"
+    let peer = "$at/git-peer"
     std.sys.Fs.make_dir_all(root)?
     std.sys.Fs.make_dir_all(home)?
     std.sys.write_text("$root/a.txt", "one\n")?
@@ -133,6 +137,8 @@ fn git_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, s
     let _ = git_run(root, ["git", "config", "commit.gpgsign", "false"])
     let _ = git_run(root, ["git", "add", "a.txt"])
     let _ = git_run(root, ["git", "commit", "-q", "-m", "initial"])
+    let _ = git_run(root, ["git", "init", "--bare", "--template=", "-b", "main", remote.clone()])
+    let _ = git_run(root, ["git", "remote", "add", "origin", remote.clone()])
     std.sys.write_text("$root/a.txt", "two\n")?
     std.sys.write_text("$root/b.txt", "new\n")?
     let p = Spot { app: app.clone(), home: home.clone(), folder: root.clone(), file: "$root/a.txt" }
@@ -165,6 +171,41 @@ fn git_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, s
     command(pid, "commit staged")
     let committed = git_until_has(root, ["git", "log", "-1", "--pretty=%B"], "first commit") && git_until_clean(root)
     r.add("commit records the staged changes", restaged && committed, git_run(root, ["git", "status", "--short"]))
+    command(pid, "publish branch")
+    let published = git_until_has(root, ["git", "rev-parse", "--abbrev-ref", "@{upstream}"], "origin/main")
+    r.add("publish sets the upstream", published, git_run(root, ["git", "status", "--short", "--branch"]))
+    r.add("publish uploads the commit", git_until_has(remote, ["git", "log", "-1", "--format=%s", "main"], "first commit"))
+    std.sys.write_text("$root/a.txt", "after publish\n")?
+    command(pid, "refresh source control")
+    command(pid, "stage all")
+    let pushed_stage = git_until_has(root, ["git", "diff", "--cached", "--name-only"], "a.txt")
+    command(pid, "commit message")
+    types(pid, "second commit")
+    command(pid, "commit staged")
+    let pushed_commit = git_until_has(root, ["git", "log", "-1", "--format=%s"], "second commit")
+    command(pid, "push")
+    r.add("push uploads the next local commit", pushed_stage && pushed_commit && git_until_has(remote, ["git", "log", "-1", "--format=%s", "main"], "second commit"))
+    let _ = git_run(root, ["git", "clone", "-q", remote.clone(), peer.clone()])
+    let _ = git_run(peer, ["git", "config", "user.name", "Vena Peer"])
+    let _ = git_run(peer, ["git", "config", "user.email", "peer@example.com"])
+    let _ = git_run(peer, ["git", "config", "commit.gpgsign", "false"])
+    std.sys.write_text("$peer/incoming.txt", "sent by peer\n")?
+    let _ = git_run(peer, ["git", "add", "incoming.txt"])
+    let _ = git_run(peer, ["git", "commit", "-q", "-m", "peer change"])
+    let _ = git_run(peer, ["git", "push", "-q"])
+    command(pid, "fetch")
+    r.add("fetch updates the locally known upstream", git_until_has(root, ["git", "log", "-1", "--format=%s", "@{upstream}"], "peer change"))
+    r.add("fetch leaves the working tree alone", !std.sys.Fs.exists("$root/incoming.txt")?)
+    command(pid, "pull")
+    r.add("pull checks out the incoming commit", holds("$root/incoming.txt", "sent by peer"))
+    command(pid, "create branch")
+    types(pid, "validation-branch")
+    press(pid, KEY_RETURN)
+    r.add("create branch checks out the new branch", git_until_has(root, ["git", "branch", "--show-current"], "validation-branch"))
+    command(pid, "switch branch")
+    types(pid, "main")
+    press(pid, KEY_RETURN)
+    r.add("branch picker switches back to main", git_until_has(root, ["git", "branch", "--show-current"], "main"))
     press(pid, KEY_Q, CMD)
     r.add("quitting the git session", ends(mut c))
 }

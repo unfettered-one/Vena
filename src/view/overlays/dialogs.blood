@@ -34,6 +34,59 @@ priv fn command_symbol(c: Command) -> str {
         .Trash => "trash", .UndoFile => "arrow.uturn.backward", .CollapseAll => "arrow.down.right.and.arrow.up.left"
         .ShowSource => "arrow.triangle.branch", .GitStageAll => "plus", .GitUnstageAll => "minus"
         .GitCommit => "checkmark.circle", .GitMessage => "pencil", .GitRefresh => "arrow.clockwise"
+        .GitFetch => "arrow.down.circle", .GitPull => "arrow.down", .GitPush => "arrow.up", .GitSync => "arrow.triangle.2.circlepath", .GitPublish => "icloud.and.arrow.up"
+        .GitBlame => "clock.arrow.circlepath"
+        .GitHistory => "point.topleft.down.to.point.bottomright.curvepath", .GitTimeline => "clock"
+        .GitContinue => "play", .GitAbort => "xmark.circle", .GitConflict => "exclamationmark.triangle"
+        .GitSwitchBranch | .GitNewBranch => "arrow.triangle.branch", .GitAddRemote => "link.badge.plus", .GitTag => "tag"
+        .GitStash => "tray.and.arrow.down", .GitApplyStash | .GitPopStash => "tray.and.arrow.up"
+        .GitCommitPush | .GitCommitSync => "checkmark.arrow.trianglehead.counterclockwise", .GitAmend => "pencil.circle", .GitUndoCommit => "arrow.uturn.backward"
+        .GitNewWorktree | .GitOpenWorktree => "folder.badge.plus"
+        .GitNextChange => "arrow.down", .GitPreviousChange => "arrow.up"
+        .GitOpenRepository => "folder"
+    }
+}
+
+fn git_choice_card(s: App, mut v: ui.View<Msg>, choice: GitChoice, w: f32) {
+    let l = s.look
+    let look = over(mut v)
+    let list = git_choice_list(choice.action)
+    v.col("git-choice", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
+        v.on_click(.Escape)
+        shortcuts(s, mut v)
+        let box = sheet(mut v, l, std.num.min(w - 40.0, 460.0))
+        v.col("sheet", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0), ..box }) { mut v =>
+            v.describe_dialog()
+            let title = s.git_action_text(choice.action)
+            v.text("title", title, words(mut v, l.ink, 15.0, ui.FACE_SEMIBOLD))
+            let hint = if list { "Filter…" } else if choice.action is .Stash { "Message (optional; includes untracked files)" }
+                else if choice.action is .Amend { "Message (blank keeps the existing message)" } else { "Name" }
+            if choice.action is .UndoCommit {
+                v.text("details", "Move the branch back one commit and keep the changes staged.", words(mut v, l.quiet, 12.0, ui.FACE_REGULAR))
+            } else if choice.action is .RevertCommit {
+                v.text("details", "Create a new commit that reverses the selected commit.", words(mut v, l.quiet, 12.0, ui.FACE_REGULAR))
+            } else {
+                v.field("name", hint, choice.text, field_look(mut v, l, choice.text.is_empty()), { move t => Msg.GitChoiceText(move t, false) })
+            }
+            if choice.action is .AddRemote || choice.action is .NewWorktree {
+                v.field("value", if choice.action is .AddRemote { "Remote URL" } else { "Worktree folder path" }, choice.value, field_look(mut v, l, choice.value.is_empty()), { move t => Msg.GitChoiceText(move t, true) })
+            }
+            if list {
+                let rows = git_choice_rows(choice)
+                if rows.is_empty() { v.text("empty", if choice.loading { "Loading…" } else { "No results" }, words(mut v, l.quiet, 12.0, ui.FACE_REGULAR)) }
+                let first = choice.mark.saturating_sub(5)
+                for i in first..std.num.min(rows.len(), first + 8) {
+                    let st = v.style(ui.Style { bg: .Some(if i == choice.mark { l.picked } else { ui.Color.clear() }), hover_bg: .Some(l.lit),
+                        color: .Some(l.ink), font: ui.Font { align: .Left, ..app_font(12.0, ui.FACE_REGULAR) }, radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+                    v.button_box("row$i", rows[i].replace("\t", "  ·  "), .Fill, .Fixed(24.0), st, .GitChoiceTake(.Some(i)))
+                }
+            }
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                dialog_button(mut v, l, "cancel", "Cancel", .Secondary, .Escape)
+                if !list { dialog_button(mut v, l, "go", title, .Primary, .GitChoiceTake(.None)) }
+            }
+        }
     }
 }
 
@@ -74,6 +127,8 @@ priv fn palette_row(s: App, mut v: ui.View<Msg>, list: List, i: u64, names: [u64
                 let where = v.style(ui.Style { color: .Some(quiet), font: ui.Font { align: .Right, ..app_font(11.5, ui.FACE_REGULAR) } })
                 v.text_box("dir", folder, .Fixed(220.0), .Fixed(17.0), where)
             }
+        } else if list is .Remotes {
+            v.text_box("name", s.git_remotes[i], .Fill, .Fixed(17.0), words(mut v, ink, 13.5, ui.FACE_MEDIUM))
         } else {
             let (c, name, keys) = COMMANDS[names[i]]
             v.system_symbol("icon", command_symbol(c), 17.0, 12.0, 1u8, .Color { color: quiet })
@@ -89,8 +144,8 @@ priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
     v.col("list", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
         v.on_click(.Escape)
         shortcuts(s, mut v)
-        let hint = match list { .Files => "Go to file", .Commands => "Run a command", .Line => "Go to line" }
-        let symbol = match list { .Files => "magnifyingglass", .Commands => "command", .Line => "number" }
+        let hint = match list { .Files => "Go to file", .Commands => "Run a command", .Line => "Go to line", .Remotes => "Publish to remote" }
+        let symbol = match list { .Files => "magnifyingglass", .Commands => "command", .Line => "number", .Remotes => "icloud.and.arrow.up" }
         let wide = std.num.min(w - 40.0, PALETTE_W)
         let card = v.style(ui.Style {
             overlay: true, blocks_input: false, frost: 1.0
@@ -107,7 +162,8 @@ priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
                     color: .Some(if s.query.is_empty() { l.quiet } else { l.ink }), caret_ink: .Some(l.accent)
                     pad: ui.Insets.xy(0.0, 0.0)
                 })
-                v.field("query", hint, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PALETTE_H - 2.0), style: fs }, { move t => Msg.Query(move t) })
+                if list is .Remotes { v.text("title", hint, words(mut v, l.ink, 15.0, ui.FACE_MEDIUM)) }
+                else { v.field("query", hint, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PALETTE_H - 2.0), style: fs }, { move t => Msg.Query(move t) }) }
             }
             if list is .Line {
                 v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
@@ -193,6 +249,109 @@ priv fn discard_question(s: App, mut v: ui.View<Msg>, w: f32) {
                 v.space()
                 dialog_button(mut v, s.look, "stay", "Cancel", .Secondary, .GitRevertNo)
                 dialog_button(mut v, s.look, "discard", "Discard", .Danger, .GitRevertYes)
+            }
+        }
+    }
+}
+
+fn sync_question(s: App, mut v: ui.View<Msg>, w: f32) {
+    let look = over(mut v)
+    let abort = s.git_abort_confirm
+    v.col("sync", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
+        shortcuts(s, mut v)
+        let box = sheet(mut v, s.look, std.num.min(w - 40.0, 460.0))
+        v.col("sheet", ui.Box { gap: 12.0, pad: ui.Insets.all(18.0), ..box }) { mut v =>
+            v.describe_dialog()
+            let title = if abort { "Abort ${git_operation_name(s.git_operation)}?" } else { "Merge and push?" }
+            let body = if abort { "Git will stop the operation and undo its changes." } else { "Git will merge ${s.git_behind} incoming and then push your changes." }
+            v.text("title", title, words(mut v, s.look.ink, 15.0, ui.FACE_SEMIBOLD))
+            v.text("text", body, words(mut v, s.look.quiet, 12.5, ui.FACE_REGULAR))
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                dialog_button(mut v, s.look, "cancel", "Cancel", .Secondary, .Escape)
+                if abort { dialog_button(mut v, s.look, "abort", "Abort", .Danger, .GitAbortAnswer(true)) }
+                else { dialog_button(mut v, s.look, "merge", "Merge and Push", .Primary, .GitSyncAnswer(true)) }
+            }
+        }
+    }
+}
+
+fn git_conflict_card(s: App, mut v: ui.View<Msg>, conflict: ConflictView, w: f32) {
+    let l = s.look
+    let look = over(mut v)
+    v.col("conflict", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
+        shortcuts(s, mut v)
+        let box = sheet(mut v, l, std.num.min(w - 40.0, 640.0))
+        v.col("sheet", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0), ..box }) { mut v =>
+            v.describe_dialog()
+            v.text_box("title", "${vena.base(conflict.path)} · ${conflict.count} conflicts", .Fill, .Fixed(20.0), words(mut v, l.ink, 15.0, ui.FACE_SEMIBOLD))
+            v.row("versions", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+                conflict_preview(mut v, l, "current", "Current", conflict.block.ours)
+                if conflict.block.base is .Some(base) { conflict_preview(mut v, l, "base", "Base", base) }
+                conflict_preview(mut v, l, "incoming", "Incoming", conflict.block.theirs)
+            }
+            v.row("actions", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
+                dialog_button(mut v, l, "both", "Take Both", .Secondary, .GitConflictChoice(.Both))
+                dialog_button(mut v, l, "incoming", "Take Incoming", .Secondary, .GitConflictChoice(.Theirs))
+                dialog_button(mut v, l, "current", "Take Current", .Primary, .GitConflictChoice(.Ours))
+                v.space()
+                dialog_button(mut v, l, "close", "Edit Manually", .Ghost, .Escape)
+            }
+        }
+    }
+}
+
+priv fn conflict_preview(mut v: ui.View<Msg>, l: Look, key: str, title: str, text: str) {
+    let style = v.style(ui.Style { bg: .Some(l.back), radius: 6.0, pad: ui.Insets.all(8.0), clip_children: true })
+    let lines = text.lines()
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style }) { mut v =>
+        v.text_box("label", title, .Fill, .Fixed(20.0), words(mut v, l.soft, 12.0, ui.FACE_SEMIBOLD))
+        let st = words(mut v, l.ink, 11.0, ui.FACE_REGULAR)
+        for i in 0..8 {
+            let line = if i == 7 && lines.len() > 8 { "…" } else if i < lines.len() { lines[i].clone() } else { "" }
+            v.text_box("line$i", line, .Fill, .Fixed(16.0), st)
+        }
+    }
+}
+
+fn git_detail_card(s: App, mut v: ui.View<Msg>, detail: GitDetail, w: f32) {
+    let look = over(mut v)
+    v.col("commit-detail", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
+        v.on_click(.Escape)
+        shortcuts(s, mut v)
+        let box = sheet(mut v, s.look, std.num.min(w - 40.0, 500.0))
+        v.col("sheet", ui.Box { gap: 10.0, pad: ui.Insets.all(18.0), ..box }) { mut v =>
+            v.describe_dialog()
+            let info = detail.line
+            v.text_box("title", info.subject, .Fill, .Fixed(20.0), words(mut v, s.look.ink, 15.0, ui.FACE_SEMIBOLD))
+            let id = info.oid[0..std.num.min(8, info.oid.len())]
+            v.text_box("by", "${info.author}  ·  ${detail.date}  ·  $id", .Fill, .Fixed(18.0), words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR))
+            if detail.body.is_none() { v.text("loading", "Loading commit…", words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR)) }
+            if detail.body is .Some(body) {
+                let lines = body.lines()
+                let max = if detail.files.is_empty() { 14 } else { 6 }
+                for i in 0..std.num.min(lines.len(), max) {
+                    v.text_box("line$i", lines[i], .Fill, .Fixed(16.0), words(mut v, s.look.soft, 12.0, ui.FACE_REGULAR))
+                }
+                if lines.len() > max { v.text("more", "…", words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR)) }
+            }
+            if detail.from_history && detail.path.is_empty() && !detail.files.is_empty() {
+                v.row("files", ui.Box { h: .Fixed(24.0), gap: 4.0, align: .Center }) { mut v =>
+                    v.text("count", "Changed files (${detail.files.len()})", words(mut v, s.look.quiet, 12.0, ui.FACE_SEMIBOLD))
+                    v.space()
+                    if detail.file_at > 0 { mark(mut v, s.look, "prev", "Previous changed files", "chevron.left", false, .GitDetailFiles(false)) }
+                    if detail.file_at + DETAIL_FILES < detail.files.len() { mark(mut v, s.look, "next", "More changed files", "chevron.right", false, .GitDetailFiles(true)) }
+                }
+                let st = words(mut v, s.look.ink, 12.0, ui.FACE_REGULAR)
+                for i in detail.file_at..std.num.min(detail.files.len(), detail.file_at + DETAIL_FILES) {
+                    v.button_box("file$i", detail.files[i], .Fill, .Fixed(20.0), st, .GitHistoryDiff(i))
+                }
+            }
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                dialog_button(mut v, s.look, "close", "Close", .Secondary, .Escape)
+                if detail.from_history { dialog_button(mut v, s.look, "revert", "Revert Commit…", .Ghost, .GitRevertCommit) }
+                if !detail.path.is_empty() { dialog_button(mut v, s.look, "changes", "Show Changes", .Primary, .GitLineDiff) }
             }
         }
     }

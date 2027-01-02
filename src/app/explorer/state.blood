@@ -56,7 +56,7 @@ fn App.sifting(s: App) -> bool { !s.files.sift.is_empty() }
 fn App.row_count(s: App) -> u64 {
     if s.side is .Search { return s.search.hits.len() }
     if s.side is .Problems { return if s.places is .Some(places) { places.list.len() } else { s.problem_rows.len() } }
-    if s.side is .Source { return s.git_slots.len() }
+    if s.side is .Source { return if s.git_history is .Some(h) { h.rows.len() } else { s.git_slots.len() } }
     if s.sifting() { return s.files.sifted.len() }
     s.tree.nodes.len() + (if s.make_row() is .Some(_) { 1 } else { 0 })
 }

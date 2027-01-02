@@ -1,0 +1,79 @@
+namespace vena
+
+/// One `<<<<<<<` block. `start` and `end` are half-open byte offsets covering whole lines, including the closing newline.
+/// `ours`, `base` and `theirs` keep their original line endings.
+pub struct GitConflict { pub start: u64, pub end: u64, pub ours: str, pub base: Option<str>, pub theirs: str }
+
+@derive(Copy, Eq) pub enum ConflictChoice { Ours, Theirs, Both }
+
+pub fn git_conflicts(text: str) -> Vec<GitConflict> {
+    let bytes: [u8] = text
+    let out = Vec.new<GitConflict>()
+    let found = git_scan_marker(text, bytes, 0)
+    while found.kind != .Eof {
+        let resume = found.next
+        if found.kind == .Open {
+            if git_parse_block(text, bytes, found.at, found.next) is .Some(block) {
+                resume = block.end
+                out.push(block)
+            }
+        }
+        found = git_scan_marker(text, bytes, resume)
+    }
+    out
+}
+
+pub fn git_resolve_text(text: str, block: GitConflict, choice: ConflictChoice) -> str {
+    std.text.join([text[0..block.start].clone(), block.accept(choice), text[block.end..text.len()].clone()], "")
+}
+
+pub fn GitConflict.accept(block: GitConflict, choice: ConflictChoice) -> str {
+    match choice { .Ours => block.ours.clone(), .Theirs => block.theirs.clone(), .Both => "${block.ours}${block.theirs}" }
+}
+
+@derive(Copy, Eq) priv enum GitMark { Open, Base, Sep, Close, Plain, Eof }
+
+@derive(Copy) priv struct GitMarkAt { kind: GitMark, at: u64, next: u64 }
+
+priv fn git_scan_marker(text: str, bytes: [u8], from: u64) -> GitMarkAt {
+    let n = text.len()
+    let at: u64 = from
+    while at < n {
+        let nl = std.bytes.find_byte(bytes, at, n, 10)
+        let body_end = if nl > at && bytes[nl - 1] == 13 { nl - 1 } else { nl }
+        let next = if nl == n { n } else { nl + 1 }
+        let kind = git_mark_kind(text[at..body_end])
+        if kind != .Plain { return GitMarkAt { kind, at, next } }
+        at = next
+    }
+    GitMarkAt { kind: .Eof, at: n, next: n }
+}
+
+priv fn git_mark_kind(line: str) -> GitMark {
+    if git_is_marker(line, "<<<<<<<") { .Open }
+    else if git_is_marker(line, "|||||||") { .Base }
+    else if line == "=======" { .Sep }
+    else if git_is_marker(line, ">>>>>>>") { .Close }
+    else { .Plain }
+}
+
+priv fn git_is_marker(line: str, mark: str) -> bool {
+    line == mark || (line.len() > mark.len() && line.starts_with(mark) && line.byte(mark.len()) == ' ')
+}
+
+priv fn git_parse_block(text: str, bytes: [u8], start: u64, body: u64) -> Option<GitConflict> {
+    let first = git_scan_marker(text, bytes, body)
+    let ours = text[body..first.at].clone()
+    let base: Option<str> = .None
+    let sep = first
+    if first.kind == .Base {
+        sep = git_scan_marker(text, bytes, first.next)
+        if sep.kind != .Sep { return .None }
+        base = .Some(text[first.next..sep.at].clone())
+    } else if first.kind != .Sep {
+        return .None
+    }
+    let close = git_scan_marker(text, bytes, sep.next)
+    if close.kind != .Close { return .None }
+    .Some(GitConflict { start, end: close.next, ours, base, theirs: text[sep.next..close.at].clone() })
+}

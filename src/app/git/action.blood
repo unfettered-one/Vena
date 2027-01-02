@@ -1,0 +1,29 @@
+/// Which source control action the primary button offers for the repo state.
+namespace vena.app
+
+@derive(Copy, Eq)
+pub enum GitAction { Commit, Fetch, Push, Pull, Sync, Publish, Resolve, Continue, Abort, StageHunk, UnstageHunk, Init, AddRemote, SwitchBranch, NewBranch, NewTag, Stash, ApplyStash, PopStash, NewWorktree, OpenWorktree, OpenRepository, Amend, UndoCommit, RevertCommit, None }
+
+@derive(Copy) enum GitTracking { Publishable, Upstream { ahead: u64, behind: u64 }, Unavailable }
+
+fn git_remote_action(tracking: GitTracking) -> GitAction {
+    match tracking {
+        .Unavailable => .None,
+        .Publishable => .Publish,
+        .Upstream { ahead, behind } => {
+            if ahead > 0 && behind > 0 { return .Sync }
+            if ahead > 0 { return .Push }
+            if behind > 0 { return .Pull }
+            .None
+        },
+    }
+}
+
+@derive(Copy, Eq) enum GitChanges { Staged, Unstaged, Clean }
+
+fn git_primary_action(changes: GitChanges, remote: GitAction) -> GitAction {
+    if changes is .Staged { return .Commit }
+    if remote != .None { return remote }
+    if changes is .Unstaged { return .Commit }
+    .None
+}

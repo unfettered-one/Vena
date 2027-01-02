@@ -150,3 +150,61 @@ test "a restart brings back the folder, the tabs, the caret and the sidebar" {
         assert next.docs[next.at].name == "app.ts" && next.docs[next.at].code.caret == t.doc().code.caret && t.doc().code.caret > 0
     }
 }
+
+test "the git stamp is read at most once in five seconds, and a change shows after that" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        std.sys.Fs.make_dir_all("/work/.git")?
+        std.sys.write_text("/work/.git/HEAD", "ref: refs/heads/main\n")?
+        t.app.git_root = "/work"
+        t.app.tree_polled = 1_000_000_000_000_000
+        t.app.git_watch_stamp = vena.git_watch_stamp("/work")
+        t.app.git_old = false
+        t.app.now = 10_000_000_000
+        t.tell(.Beat)
+        assert !t.app.git_old && t.app.git_polled == 10_000_000_000
+        std.sys.write_text("/work/.git/HEAD", "ref: refs/heads/dev\n")?
+        t.app.now = 12_000_000_000
+        t.tell(.Beat)
+        assert !t.app.git_old && t.app.git_polled == 10_000_000_000
+        t.app.now = 15_000_000_000
+        t.tell(.Beat)
+        assert t.app.git_old && t.app.git_polled == 15_000_000_000
+    }
+}
+
+test "the folder is rescanned once in five seconds, or at once when the watcher says so" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.app.git_old = false
+        t.app.now = 10_000_000_000
+        t.tell(.Beat)
+        assert !t.app.git_old && t.app.tree_polled == 10_000_000_000
+        std.sys.write_text("/work/added.txt", "new\n")?
+        t.app.now = 12_000_000_000
+        t.tell(.Beat)
+        assert !t.app.git_old && t.app.tree_polled == 10_000_000_000
+        t.app.tree_old = true
+        t.tell(.Beat)
+        assert t.app.git_old && !t.app.tree_old && t.app.tree_polled == 12_000_000_000
+        t.app.git_old = false
+        std.sys.write_text("/work/more.txt", "new\n")?
+        t.app.now = 16_000_000_000
+        t.tell(.Beat)
+        assert !t.app.git_old
+        t.app.now = 17_000_000_000
+        t.tell(.Beat)
+        assert t.app.git_old && t.app.tree_polled == 17_000_000_000
+    }
+}
+
+test "opening a folder starts the polling clocks again" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.app.git_polled = 9_000_000_000
+        t.app.tree_polled = 9_000_000_000
+        t.app.tree_old = true
+        t.app.open_folder("/work")
+        assert t.app.git_polled == 0 && t.app.tree_polled == 0 && !t.app.tree_old
+    }
+}

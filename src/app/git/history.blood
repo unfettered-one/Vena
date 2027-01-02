@@ -1,0 +1,80 @@
+namespace vena.app
+
+const GIT_PAGE: u64 = 100
+
+@derive(Eq)
+struct HistoryKey { root: str, rev: str, path: str, page: u64, range: HistoryRange = .All }
+
+@derive(Copy, Eq) enum HistoryRange { All, Incoming, Outgoing }
+
+struct HistoryView {
+    key: HistoryKey
+    rows: Vec<vena.GitHistoryRow> = []
+    lanes: Vec<vena.GitLane> = []
+    ready: bool = false
+    more: bool = false
+}
+
+fn App.git_history_open(mut s: App, file: bool, range: HistoryRange = .All) {
+    if s.git_root.is_empty() || s.git_oid.is_empty() { s.say("No Git history yet"); return }
+    let path = ""
+    if file {
+        if s.at >= s.docs.len() || s.docs[s.at].path.is_empty() || s.docs[s.at].diff.is_some() { return }
+        path = git_relative(s.git_root, s.docs[s.at].path)
+        if path.is_empty() { return }
+    }
+    s.side = .Source
+    s.side_on = true
+    s.git_slide = 0.0
+    let rev = match range {
+        .All => s.git_oid.clone(),
+        .Incoming => "${s.git_oid}..@{upstream}",
+        .Outgoing => "@{upstream}..${s.git_oid}",
+    }
+    s.git_history = .Some(HistoryView { key: HistoryKey { root: s.git_root.clone(), rev, path, page: 0, range } })
+}
+
+fn App.git_history_switch(mut s: App) {
+    if s.git_history.is_some() { s.git_history = .None; s.git_slide = 0.0 }
+    else { s.git_history_open(false) }
+}
+
+fn App.git_history_page(mut s: App, forward: bool) {
+    let .Some(h) = s.git_history else { return }
+    if (forward && !h.more) || (!forward && h.key.page == 0) { return }
+    let page = if forward { h.key.page + 1 } else { h.key.page - 1 }
+    let key = HistoryKey { page, ..h.key.clone() }
+    s.git_slide = 0.0
+    s.git_history = .Some(HistoryView { key })
+}
+
+fn history_words(key: HistoryKey) -> Vec<str> {
+    let skip = key.page * GIT_PAGE
+    let args: Vec<str> = ["--literal-pathspecs", "log", "--topo-order", "-z", "--format=%H%x00%P%x00%an%x00%at%x00%s%x00%D", "--skip=$skip", "-n", "${GIT_PAGE + 1}"]
+    if !key.path.is_empty() { args.push("--follow") }
+    args.push(key.rev.clone())
+    args.push("--")
+    if !key.path.is_empty() { args.push(key.path.clone()) }
+    args
+}
+
+fn App.git_history_finished(mut s: App, key: HistoryKey, text: Option<str>) {
+    let .Some(h) = s.git_history else { return }
+    if key != h.key { return }
+    let rows = vena.git_history_parse(text ?? "")
+    let more = rows.len() > GIT_PAGE
+    if more { let _ = rows.pop() catch { NotFound { .. } => return } }
+    let lanes = if key.path.is_empty() {
+        vena.git_lanes([vena.GitLaneInput { oid: row.oid.clone(), parents: row.parents.clone() } for row in rows])
+    } else { [] }
+    s.git_history = .Some(HistoryView { key: key.clone(), rows: move rows, lanes: move lanes, more, ready: true })
+    if text.is_none() { s.say("Git history couldn't be loaded") }
+}
+
+fn App.git_history_pick(mut s: App, i: u64) {
+    let .Some(h) = s.git_history else { return }
+    if i >= h.rows.len() { return }
+    let row = h.rows[i]
+    let line = vena.GitBlameLine { oid: row.oid.clone(), author: row.author.clone(), time: row.time, subject: row.subject.clone(), row: 0 }
+    s.git_detail = .Some(GitDetail { root: h.key.root.clone(), path: h.key.path.clone(), line: move line, from_history: true })
+}

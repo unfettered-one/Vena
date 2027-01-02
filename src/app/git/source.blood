@@ -20,7 +20,7 @@ fn git_group_indices(files: [vena.GitFile], staged: bool) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..files.len() {
         let f = files[i]
-        if if staged { f.staged() } else { f.unstaged() } { out.push(i) }
+        if if staged { f.staged() } else { !f.conflict && f.unstaged() } { out.push(i) }
     }
     out.sort_by({ a, b => std.text.cmp(files[a].path, files[b].path) })
     out
@@ -63,6 +63,14 @@ fn git_tree_add(mut out: Vec<GitSlot>, files: [vena.GitFile], group: [u64], base
 
 fn git_slots_for(files: [vena.GitFile], shut: [str]) -> Vec<GitSlot> {
     let out: Vec<GitSlot> = []
+    let conflicts: Vec<u64> = [i for i in 0..files.len() if files[i].conflict]
+    if !conflicts.is_empty() {
+        out.push(GitSlot { header: true, merge: true })
+        for i in conflicts {
+            let f = files[i]
+            out.push(GitSlot { file: i, merge: true, name: vena.base(f.path), path: f.path.clone(), mark: .Some(.Conflict) })
+        }
+    }
     let staged = git_group_indices(files, true)
     if staged.len() > 0 {
         out.push(GitSlot { header: true, staged: true })
@@ -87,6 +95,7 @@ fn git_root_of(s: App) -> str {
 
 fn git_note(why: str) -> str {
     let lines = why.lines()
+    for line in lines { if line.starts_with("fatal:") || line.starts_with("error:") { return line.clone() } }
     if lines.is_empty() { "git failed" } else { lines[0].clone() }
 }
 
@@ -125,6 +134,7 @@ fn App.git_toggle_folder(mut s: App, slot: GitSlot) {
 }
 
 pub fn App.git_toggle(mut s: App, slot: GitSlot) needs { std.sys.Fs, std.sys.Process } {
+    if s.git_running is .Some(_) { return }
     if slot.header || slot.folder || slot.file >= s.git_files.len() { return }
     let root = git_root_of(s)
     if root.is_empty() { s.say("Open a folder first"); return }
@@ -141,6 +151,8 @@ pub fn App.git_toggle(mut s: App, slot: GitSlot) needs { std.sys.Fs, std.sys.Pro
 }
 
 fn App.git_stage_all(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    if s.git_running is .Some(_) { return }
+    if s.git_conflicts() { s.say("Resolve and stage merge changes individually"); return }
     let root = git_root_of(s)
     if root.is_empty() { s.say("Open a folder first"); return }
     let result = vena.git_add_all(root)
@@ -148,6 +160,7 @@ fn App.git_stage_all(mut s: App) needs { std.sys.Fs, std.sys.Process } {
 }
 
 fn App.git_unstage_all(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    if s.git_running is .Some(_) { return }
     let root = git_root_of(s)
     if root.is_empty() { s.say("Open a folder first"); return }
     let paths: Vec<str> = []
@@ -161,17 +174,12 @@ fn App.git_unstage_all(mut s: App) needs { std.sys.Fs, std.sys.Process } {
     s.git_apply(result)
 }
 
-fn App.git_commit(mut s: App) needs { std.sys.Fs, std.sys.Process } {
-    let root = git_root_of(s)
-    if root.is_empty() { s.say("Open a folder first"); return }
+fn App.git_commit(mut s: App, follow: GitAction = .None) {
+    if s.git_conflicts() { s.say("Resolve conflicts before committing"); return }
     if s.git_message.trim().is_empty() { s.say("Write a commit message first"); return }
     if s.git_staged_count() == 0 { s.say("Nothing is staged"); return }
-    let result = vena.git_commit(root, s.git_message.trim().clone())
-    if result is .Some(why) { s.say(git_note(why)); return }
-    s.git_message = ""
-    s.git_done()
-    s.git_docs_reload()
-    s.say("Committed")
+    if s.git_operation != .None { s.say("Continue the current Git operation to finish it"); return }
+    s.queue_git(.Commit, ["commit", "-q", "-m", s.git_message.trim().clone()], [], .None, follow)
 }
 
 fn git_file_path(root: str, path: str) -> str {
@@ -193,7 +201,7 @@ fn git_write_work(root: str, path: str, text: str) -> bool needs { std.sys.Fs } 
 
 fn git_diff_of(root: str, path: str, kind: vena.DiffKind, from: str, untracked: bool) -> vena.Diff needs { std.sys.Fs, std.sys.Process } {
     let staged = kind == .Staged
-    let old_text = if staged {
+    let old_blob = if staged {
         let src = if from.is_empty() { path.clone() } else { from.clone() }
         vena.git_blob(root, "HEAD:$src") ?? ""
     } else if untracked {
@@ -201,13 +209,16 @@ fn git_diff_of(root: str, path: str, kind: vena.DiffKind, from: str, untracked: 
     } else {
         vena.git_blob(root, ":$path") ?? ""
     }
-    let new_text = if staged { vena.git_blob(root, ":$path") ?? "" } else { git_work_text(root, path) }
+    let new_blob = if staged { vena.git_blob(root, ":$path") ?? "" } else { git_work_text(root, path) }
+    let binary = old_blob.contains("\0") || new_blob.contains("\0")
+    let old_text = if binary { "Binary file" } else { old_blob }
+    let new_text = if binary { "Binary changes" } else { new_blob }
     let old_label = if staged { "HEAD" } else if untracked { "Empty" } else { "Index" }
     let new_label = if staged { "Index" } else { "Working Tree" }
     let key = "git|$root|$path|${if staged { "staged" } else { "work" }}"
     vena.Diff.of(vena.DiffSpec {
         key: key, title: path.clone(), old_text: old_text, new_text: new_text,
-        old_label: old_label, new_label: new_label, kind: kind, root: root.clone(),
+        old_label: old_label, new_label: new_label, kind: if binary { .Plain } else { kind }, root: root.clone(),
         path: path.clone(), from: from.clone(), untracked: untracked,
     })
 }
@@ -231,6 +242,7 @@ fn App.git_docs_reload(mut s: App) needs { std.sys.Fs, std.sys.Process } {
 }
 
 pub fn App.diff_revert_hunk(mut s: App, h: u64) needs { std.sys.Fs } {
+    if s.git_running is .Some(_) { return }
     if s.at >= s.docs.len() { return }
     let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
     let next = d.revert_hunk(h)
@@ -278,6 +290,7 @@ pub fn App.diff_revert_file(mut s: App) needs { std.sys.Fs } {
 }
 
 pub fn App.diff_stage_file(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    if s.git_running is .Some(_) { return }
     if s.at >= s.docs.len() { return }
     let meta: Option<(str, str, vena.DiffKind, str, vena.DiffLayout, f32)> =
         if s.docs[s.at].diff is .Some(d) && d.kind != .Plain && !d.root.is_empty() {
@@ -317,6 +330,25 @@ pub fn App.diff_hot(mut s: App, on: bool) {
     s.docs[s.at].diff = .Some(move d)
 }
 
+fn App.diff_stage_hunk(mut s: App, h: u64) needs { std.sys.Fs, std.sys.Process } {
+    if s.git_running.is_some() || s.at >= s.docs.len() { return }
+    let .Some(d) = s.docs[s.at].diff else { return }
+    if d.root != s.git_root || d.root.is_empty() { s.say("Open this diff's repository first"); return }
+    let .Some(patch) = d.hunk_patch(h) else { s.say("This hunk can't be staged separately; use the file action"); return }
+    let expected = if d.kind is .Staged { d.new_text.clone() } else { d.old_text.clone() }
+    let index = vena.git_blob(d.root, ":${d.path}") ?? ""
+    let work = if d.kind is .Working { git_work_text(d.root, d.path) } else { "" }
+    if index != expected || (d.kind is .Working && work != d.new_text) {
+        s.say("The diff changed on disk. Review it again before staging.")
+        s.git_docs_reload()
+        return
+    }
+    let args: Vec<str> = ["apply", "--cached"]
+    if d.kind is .Staged { args.push("--reverse") }
+    args.push("-")
+    s.queue_git(if d.kind is .Staged { .UnstageHunk } else { .StageHunk }, move args, [], .Some(move patch))
+}
+
 pub fn App.git_revert_file(mut s: App, slot: GitSlot) needs { std.sys.Fs } {
     if slot.header || slot.folder || slot.staged || slot.file >= s.git_files.len() { return }
     let root = git_root_of(s)
@@ -327,6 +359,7 @@ pub fn App.git_revert_file(mut s: App, slot: GitSlot) needs { std.sys.Fs } {
 }
 
 fn App.git_revert_yes(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    if s.git_running is .Some(_) { return }
     let .Some(target) = std.mem.replace(mut s.git_confirm, .None) else { return }
     let root = git_root_of(s)
     if root.is_empty() { s.say("Open a folder first"); return }
@@ -364,6 +397,10 @@ fn App.open_git_diff(mut s: App, slot: GitSlot, mut cmds: ui.Cmds<Msg>) needs { 
     let root = git_root_of(s)
     if root.is_empty() { s.say("Open a folder first"); return }
     let f = s.git_files[slot.file]
+    if f.conflict {
+        if s.open_path(git_file_path(root, f.path)) { cmds.focus(code_id()); s.show_git_conflict() }
+        return
+    }
     let staged = slot.staged
     let path = f.path.clone()
     let kind: vena.DiffKind = if staged { .Staged } else { .Working }
@@ -458,7 +495,8 @@ fn App.git_bring(mut s: App) {
 fn diff_row_w(pw: f32) -> f32 { std.num.max(pw - 14.0, 80.0) }
 
 fn diff_gutter(d: vena.Diff) -> f32 {
-    if d.hunk_ok() && d.hunks.len() > 0 { 22.0 } else { 0.0 }
+    if d.hunks.is_empty() || d.kind is .Plain { return 0.0 }
+    if d.hunk_ok() { 44.0 } else { 22.0 }
 }
 
 fn diff_content_w(d: vena.Diff, pw: f32) -> f32 { std.num.max(diff_row_w(pw) - diff_gutter(d), 80.0) }
