@@ -193,7 +193,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             if s.git_confirm is .Some(_) { s.git_confirm = .None; return }
             if s.menu is .Some(_) { s.menu = .None; if s.files.focused { cmds.focus(rows_id()); return } }
             else if s.leave is .Some(_) { s.leave = .None }
-            else if s.list is .Some(_) { s.list = .None }
+            else if s.list is .Some(_) { s.close_list(mut cmds); return }
             else if s.hints is .Some(_) { s.hints = .None }
             else if s.files.making is .Some(_) { s.files.making = .None; cmds.focus(rows_id()); return }
             else if s.sifting() { s.filter(""); cmds.focus(rows_id()); return }

@@ -185,6 +185,15 @@ priv fn follow_mac(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, saves: vi
     r.invalidate(ui.app.MAIN)
 }
 
+/// The control that has the keyboard focus, read from the window's scene. The runner keeps the window in a slot that is only lent out, so it is taken and put back.
+priv fn focus_now(mut r: ui.app.Runner<ui.app.Main, Msg>) -> ui.Id {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return ui.Id.none() }
+    let .Some(slot) = r.take_slot(ix) else { return ui.Id.none() }
+    let id = slot.session.scene.focused()
+    r.restore_slot(ix, move slot)
+    id
+}
+
 /// Runs the window until it quits. The background save worker lives for as long as this runs.
 fn run_window(saves: view SaveWorker, home: str, first: Option<str>, prefs_file: str) needs { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, vena.MacHost, std.sys.Fs, std.sys.Process } {
     let s = App {}
@@ -249,6 +258,7 @@ fn run_window(saves: view SaveWorker, home: str, first: Option<str>, prefs_file:
         r.set_idle_wait_ms(if busy { 0 } else if looks { LOOK_MS } else { std.num.min(quiet, s.auto_wait_ms(s.now, picker.is_some() || write.is_some()) ?? quiet) })
         let fds = shells.fds()
         let title = if s.at < s.docs.len() { "${s.docs[s.at].name} - Vena" } else { "Vena" }
+        if s.list.is_none() { s.list_back = .Some(focus_now(mut r)) }
         running = r.next(
             mut s,
             { _s, mut sh =>

@@ -9,17 +9,34 @@ priv struct Turn { app: App, said: Vec<Msg> }
 const CMD: ui.Mods = ui.Mods { cmd: true }
 const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
 
-/// A window with a small project open:
-///   docs/guide.md, src/lib/deep.ts, src/app.ts, plan.txt, zed.txt
-fn Stage.open() -> Stage needs { std.sys.Fs } fails { std.sys.IoError } {
+/// The files of the project that the tests open: docs/guide.md, src/lib/deep.ts, src/app.ts, plan.txt, zed.txt
+fn write_project() needs { std.sys.Fs } fails { std.sys.IoError } {
     for dir in ["/work/docs", "/work/src/lib"] { std.sys.Fs.make_dir_all(dir)? }
     for (path, text) in [
         ("/work/docs/guide.md", "# Guide\n"), ("/work/src/lib/deep.ts", "export const deep = 1\n"), ("/work/src/app.ts", "const a = 1\nconst b = a\n")
         ("/work/plan.txt", "red\nblue\nred\n"), ("/work/zed.txt", "last\n")
     ] { std.sys.write_text(path, text)? }
+}
+
+/// A window with the default size and a small project open.
+fn Stage.open() -> Stage needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_project()?
     let app = App {}
     app.open_folder("/work")
     while !app.index.done { app.index.step(16) }
+    Stage.from_app(move app)
+}
+
+/// A window of the given size with the same project open. The size is set before the scene is opened, as the window sets it.
+fn Stage.open_sized(w: f32, h: f32) -> Stage needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_project()?
+    let app = App { win: ui.Size { w, h } }
+    app.open_folder("/work")
+    while !app.index.done { app.index.step(16) }
+    Stage.from_app(move app)
+}
+
+fn Stage.from_app(move app: App) -> Stage {
     let stage = Stage { scene: ui.Scene.open<Msg>(4096, app.win.w, app.win.h), app: move app, shell: ui.FakeShell {} }
     stage.scene.prefer(.Instant)
     stage.paint()
@@ -32,19 +49,36 @@ fn Stage.paint(mut t: Stage) {
     let _ = t.scene.step_with(t.app, mut t.shell, ui.OutlineText {}, draw)
 }
 
-fn Stage.tell(mut t: Stage, move m: Msg) needs { std.sys.Fs, std.sys.Process } {
-    let cmds = ui.Cmds.new<Msg>()
-    t.app.update(move m, mut cmds)
-    t.paint()
-    while cmds.pop() is .Some(e) { if e is .Focus { key } { t.event(.Focus { id: key }) } }
+/// What the window does at the start of each turn: while no list is open, the focus is remembered for when the list closes.
+fn Stage.turn_start(mut t: Stage) {
+    if t.app.list.is_none() { t.app.list_back = .Some(t.scene.focused()) }
 }
 
+/// One message from outside: a turn of its own, as the window gets it from the runner.
+fn Stage.tell(mut t: Stage, move m: Msg) needs { std.sys.Fs, std.sys.Process } {
+    t.turn_start()
+    t.update(move m)
+}
+
+/// One event from outside: a turn of its own. What it says is handled inside the same turn.
 fn Stage.event(mut t: Stage, e: ui.Input) needs { std.sys.Fs, std.sys.Process } {
+    t.turn_start()
+    t.deliver(e)
+}
+
+fn Stage.deliver(mut t: Stage, e: ui.Input) needs { std.sys.Fs, std.sys.Process } {
     let turn = Turn { app: std.mem.replace(mut t.app, App {}), said: [] }
     t.scene.input_with(mut turn, e, { now, mut v => draw(now.app, mut v) }, { mut now, move m, move cmds => { now.said.push(move m); move cmds } })
     t.app = move turn.app
-    for m in move turn.said { t.tell(move m) }
+    for m in move turn.said { t.update(move m) }
     t.paint()
+}
+
+fn Stage.update(mut t: Stage, move m: Msg) needs { std.sys.Fs, std.sys.Process } {
+    let cmds = ui.Cmds.new<Msg>()
+    t.app.update(move m, mut cmds)
+    t.paint()
+    while cmds.pop() is .Some(e) { if e is .Focus { key } { t.deliver(.Focus { id: key }) } }
 }
 
 fn Stage.press(mut t: Stage, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Fs, std.sys.Process } { t.event(.Key { key, mods }) }

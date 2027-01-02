@@ -186,6 +186,8 @@ pub struct App {
     seek_exact: bool = false
     find: Finder = Finder {}
     list: Option<List> = .None
+    /// The control that had the focus when the list opened, so that closing the list goes back to it.
+    list_back: Option<ui.Id> = .None
     query: str = ""
     found: Vec<str> = []
     mark: u64 = 0

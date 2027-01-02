@@ -1,0 +1,91 @@
+/// Checks the command and file palettes in the real app with the keyboard only. Up and Down move the highlighted row, and
+/// Return takes it. The rows are not the first ones, so a mark that never moves, or a row that is taken by mistake, fails.
+/// The command palette sets Auto Save, which is read from preferences.json. The file palette writes into the file it opens.
+namespace vena_validate
+
+const PALETTE_FIRST_TEXT: str = "first file\n"
+const PALETTE_SECOND_TEXT: str = "second file\n"
+const PALETTE_MARK: str = "// palette"
+
+/// Two files whose names both hold "pick". `pick.txt` is the best match, so `zpick.txt` is the second row.
+fn palette_fixture(folder: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text("$folder/pick.txt", PALETTE_FIRST_TEXT)?
+    std.sys.write_text("$folder/zpick.txt", PALETTE_SECOND_TEXT)?
+}
+
+/// ⇧⌘P, then "save" lists Save, Save As…, Save All and Auto Save. Down, Down, Up, Down, Down lands on Auto Save, the
+/// fourth row. If Up were ignored, the same presses would land on Save.
+fn command_row(pid: u64) needs { MacKeys, std.sys.Clock } {
+    press(pid, KEY_P, CMD_SHIFT)
+    wait(500)
+    types(pid, "save", 25)
+    wait(500)
+    for key in [KEY_DOWN, KEY_DOWN, KEY_UP, KEY_DOWN, KEY_DOWN] {
+        press(pid, key)
+        wait(150)
+    }
+    press(pid, KEY_RETURN)
+    wait(500)
+}
+
+/// Auto Save starts off, Auto Save is picked with the keyboard, and the file must then say it is on.
+fn palette_commands(mut r: Report, app: str, at: str, folder: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = Spot { app: app.clone(), home: "$at/command-home", folder: folder.clone(), file: "$folder/pick.txt" }
+    std.sys.Fs.make_dir_all(p.home)?
+    write_preference(p.home, false)?
+    let c = p.start([p.folder.clone()])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("command palette: the app starts", alive(pid))
+    command_row(pid)
+    r.add("command palette: Down, Up and Down pick Auto Save, which is then on", setting_holds(p.home, true), missing_text(prefs_path(p.home)))
+    press(pid, KEY_Q, CMD)
+    r.add("command palette: quitting", ends(mut c))
+}
+
+/// Query "pick" lists pick.txt, then zpick.txt. Down, Up and Down land on zpick.txt. The marker is typed, saved with ⌘S,
+/// and must land in zpick.txt only.
+fn palette_files(mut r: Report, app: str, at: str, folder: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = Spot { app: app.clone(), home: "$at/file-home", folder: folder.clone(), file: "$folder/zpick.txt" }
+    std.sys.Fs.make_dir_all(p.home)?
+    write_preference(p.home, false)?
+    let c = p.start([p.folder.clone()])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("file palette: the app starts", alive(pid))
+    press(pid, KEY_P, CMD)
+    wait(250)
+    types(pid, "pick", 25)
+    wait(500)
+    for key in [KEY_DOWN, KEY_UP, KEY_DOWN] {
+        press(pid, key)
+        wait(150)
+    }
+    press(pid, KEY_RETURN)
+    wait(500)
+    caret_to_end(pid)
+    types(pid, PALETTE_MARK)
+    press(pid, KEY_S, CMD)
+    r.add("file palette: Down, Up and Down open zpick.txt and ⌘S saves the edit there",
+        saved_as(p.file, "${PALETTE_SECOND_TEXT}${PALETTE_MARK}"), missing_text(p.file))
+    r.add("file palette: pick.txt, the first row, is untouched", read("$folder/pick.txt") == PALETTE_FIRST_TEXT, missing_text("$folder/pick.txt"))
+    press(pid, KEY_Q, CMD)
+    r.add("file palette: quitting", ends(mut c))
+}
+
+fn palette_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let folder = "$at/palette-project"
+    palette_fixture(folder)?
+    palette_commands(mut r, app, at, folder)?
+    palette_files(mut r, app, at, folder)?
+}
+
+/// The palette check on its own: it opens the app twice and leaves the rest of the suite out.
+fn palette_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Vena opens for the palette check. Leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-palette") catch { std.sys.IoError { .. } => { r.add("temporary folder for the palette", false); return } }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    palette_use(mut r, app, at) catch { std.sys.IoError { .. } => r.add("the palette launch starts", false) }
+}

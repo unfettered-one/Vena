@@ -6,6 +6,7 @@
 /// `--dividers` runs only the divider scene tests (cursor and accent on hover, leave, drag).
 /// `--git` runs only the source control check on the existing macOS app bundle.
 /// `--theme` runs only the Theme check (Settings from the keyboard, System, Light and Dark saved) on the existing macOS app bundle.
+/// `--palette` runs only the palette check (Up and Down to a row that isn't first, then Return) on the existing macOS app bundle.
 namespace vena_validate
 
 struct Report { passed: u64 = 0, failed: Vec<str> = [] }
@@ -82,6 +83,10 @@ pub fn main() -> u8 {
             if std.os.target() is .MacOs {
                 provide { MacKeys } { sidebar_checks(mut r, app) }
             } else { r.add("the sidebar check requires macOS", false) }
+        } else if mode == .Some("--palette") {
+            if std.os.target() is .MacOs {
+                provide { MacKeys } { palette_checks(mut r, app) }
+            } else { r.add("the palette check requires macOS", false) }
         } else if mode == .Some("--theme") {
             if std.os.target() is .MacOs {
                 theme_tests(mut r, root)
@@ -97,6 +102,7 @@ pub fn main() -> u8 {
                     autosave_checks(mut r, app)
                     theme_checks(mut r, app)
                     sidebar_checks(mut r, app)
+                    palette_checks(mut r, app)
                     watcher_checks(mut r, app)
                     limit_checks(mut r, app)
                 }
