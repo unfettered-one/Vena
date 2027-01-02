@@ -28,7 +28,7 @@ priv fn source_row(s: App, mut v: ui.View<Msg>, i: u64) {
         v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 6.0, style: v.style(ui.Style { bg: .Some(if over { l.lit } else { ui.Color.clear() }), pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
             v.text_box("title", title, .Fill, .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_SEMIBOLD))
             v.text("n", "$count", words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
-            if over { v.system_symbol("all", if slot.staged { "minus" } else { "plus" }, 12.0, 12.0, 2u8, .Color { color: l.soft }) }
+            mark(mut v, l, "all", if slot.staged { "Unstage all changes" } else { "Stage all changes" }, if slot.staged { "minus" } else { "plus" }, false, if slot.staged { Msg.GitUnstageAll } else { Msg.GitStageAll })
         }
         return
     }
@@ -38,6 +38,7 @@ priv fn source_row(s: App, mut v: ui.View<Msg>, i: u64) {
     let left = 10.0 + slot.depth.to_f32() * 14.0
     if slot.folder {
         v.row_ix(i, ui.Box { h: .Fixed(ROW_H), gap: 5.0, align: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: 5.0, pad: ui.Insets { left: left, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+            v.on_click(.GitRow(i))
             v.system_symbol("chev", if slot.open { "chevron.down" } else { "chevron.right" }, 11.0, 8.5, 2u8, .Color { color: l.quiet })
             v.system_symbol("icon", if slot.open { "folder" } else { "folder.fill" }, 17.0, 12.0, 1u8, .Color { color: l.accent })
             v.text_box("name", slot.name, .Fill, .Fixed(16.0), words(mut v, l.soft, 12.5, ui.FACE_MEDIUM))
@@ -52,17 +53,14 @@ priv fn source_row(s: App, mut v: ui.View<Msg>, i: u64) {
     let m = f.mark()
     let letter = match m { .Changed => "M", .Added => "A", .Untracked => "U", .Deleted => "D", .Conflict => "!" }
     v.row_ix(i, ui.Box { h: .Fixed(ROW_H), gap: 6.0, align: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: 5.0, pad: ui.Insets { left: left, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+        v.on_click(.GitRow(i))
         if slot.depth > 0 { v.spacer("chev", .Fixed(11.0), .Fill) }
         icon(mut v, l, vena.base(f.path))
         v.text_box("name", vena.base(f.path), .Fill, .Fixed(16.0), words(mut v, l.ink, 12.5, ui.FACE_REGULAR))
         v.text("mark", letter, words(mut v, mark_ink(l, m), 11.0, ui.FACE_SEMIBOLD))
-        if over {
-            if slot.staged {
-                v.system_symbol("act", "minus", 12.0, 12.0, 2u8, .Color { color: l.soft })
-            } else {
-                v.system_symbol("revert", "arrow.uturn.backward", 12.0, 12.0, 2u8, .Color { color: l.quiet })
-                v.system_symbol("act", "plus", 12.0, 12.0, 2u8, .Color { color: l.soft })
-            }
+        if !slot.staged && !(m is .Conflict) {
+            mark(mut v, l, "revert", "Discard file changes", "arrow.uturn.backward", false, .GitDiscard(i))
         }
+        mark(mut v, l, "act", if slot.staged { "Unstage file" } else { "Stage file" }, if slot.staged { "minus" } else { "plus" }, false, .GitToggle(i))
     }
 }

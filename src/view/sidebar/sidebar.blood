@@ -12,14 +12,6 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             mark(mut v, l, "problems", "Problems", "exclamationmark.triangle", s.side is .Problems, .Show(.Problems))
             mark(mut v, l, "hide", "Hide the sidebar", "sidebar.left", false, .Do(.ToggleSide))
         }
-        if s.side is .Source {
-            let hot = s.git_top_hot
-            v.on_input({ move e => match e.kind {
-                .Move => if !hot { .Send(.GitTopHot(true)) } else { .Pass },
-                .Leave => if hot { .Send(.GitTopHot(false)) } else { .Pass },
-                _ => .Pass,
-            } })
-        }
         let head = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } })
         v.row("head", ui.Box { h: .Fixed(HEAD_H), gap: 1.0, align: .Center, style: head }) { mut v =>
             let name = if s.side is .Problems { if s.places is .Some(places) { places.title.clone() } else { s.problem_count.clone() } }
@@ -36,10 +28,6 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             }
             if s.side is .Source {
                 mark(mut v, l, "refresh", "Refresh", "arrow.clockwise", false, .GitRefresh)
-                if s.git_top_hot {
-                    mark(mut v, l, "stage", "Stage all changes", "plus", false, .GitStageAll)
-                    mark(mut v, l, "unstage", "Unstage all changes", "minus", false, .GitUnstageAll)
-                }
             }
         }
         if s.side is .Search { seeker(s, mut v) } else if s.side is .Source { git_form(s, mut v) }
@@ -79,11 +67,10 @@ priv fn rows(s: App, mut v: ui.View<Msg>, lay: Lay) {
     }
     let typed: Option<u64> = if s.files.making is .Some(m) { if m.old.is_empty() { s.make_row() } else { s.tree.find(m.old) } } else { .None }
     let (side, over, held) = (s.side, if s.side is .Source { s.git_over } else { s.files.over }, s.files.carry is .Some(_))
-    let width = lay.side_w
-    v.on_input({ move e => rows_input(move e, side, top, count, typed, over, held, width) })
+    v.on_input({ move e => rows_input(move e, side, top, count, typed, over, held) })
 }
 
-priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, typed: Option<u64>, over: Option<u64>, held: bool, width: f32) -> ui.Reply<Msg> {
+priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, typed: Option<u64>, over: Option<u64>, held: bool) -> ui.Reply<Msg> {
     let i = if e.y + top < 0.0 { 0 } else { ((e.y + top) / ROW_H).to_u64() }
     let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
     match (side, e.kind) {
@@ -106,7 +93,6 @@ priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, type
         (.Files, .Blur) => .Send(.TreeFocus(false))
         (.Files, .Key { key, .. }) if tree_takes(key, e.mods) => .Send(.TreeKey(key, e.mods))
         (.Files, .Text { text }) => .Send(.TreeLetter(text.clone()))
-        (.Source, .Down { button: .Left, .. }) if i < count => .Send(.GitDown { i, x: e.x, w: width })
         (.Source, .Key { key, .. }) => .Send(.GitKey(key, e.mods))
         _ => .Pass
     }

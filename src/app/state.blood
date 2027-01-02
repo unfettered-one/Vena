@@ -15,6 +15,7 @@ pub enum Leave { Tab(u64), Folder(str), App }
 
 @derive(Copy, Eq)
 pub enum Answer { Save, Drop, Stay }
+pub enum Discard { All, Folder(str), File { root: str, path: str, untracked: bool, stamp: Option<vena.Stamp> } }
 
 /// What the language server is asked next.
 @derive(Copy, Eq)
@@ -40,7 +41,11 @@ pub enum Msg {
     GitStageAll
     GitUnstageAll
     GitCommit
-    GitDown { i: u64, x: f32, w: f32 }
+    GitRevertYes
+    GitRevertNo
+    GitRow(u64)
+    GitToggle(u64)
+    GitDiscard(u64)
     GitKey(ui.KeyIn, ui.Mods)
     DiffWheel(f32, f32, f32)
     DiffKey(ui.KeyIn)
@@ -54,7 +59,6 @@ pub enum Msg {
     DiffRevert
     DiffStage
     GitOver(Option<u64>)
-    GitTopHot(bool)
     SideHot(bool)
     TermHot(bool)
     TreeDown { i: u64, clicks: u32, mods: ui.Mods, x: f32, y: f32 }
@@ -222,7 +226,7 @@ pub struct App {
     git_shut: Vec<str> = []
     git_old: bool = false
     git_over: Option<u64> = .None
-    git_top_hot: bool = false
+    git_confirm: Option<Discard> = .None
     side_hot: bool = false
     term_hot: bool = false
 }

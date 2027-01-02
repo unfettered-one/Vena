@@ -260,17 +260,21 @@ pub fn App.diff_revert_hunk(mut s: App, h: u64) needs { std.sys.Fs } {
     s.keep = true
 }
 
-pub fn App.diff_revert_file(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+fn git_request_discard(mut s: App, root: str, path: str, untracked: bool) needs { std.sys.Fs } {
+    s.git_confirm = .Some(.File {
+        root: root.clone(), path: path.clone(), untracked: untracked,
+        stamp: vena.stamp(git_file_path(root, path)),
+    })
+}
+
+pub fn App.diff_revert_file(mut s: App) needs { std.sys.Fs } {
     if s.at >= s.docs.len() { return }
     let meta: Option<(str, str, bool)> =
         if s.docs[s.at].diff is .Some(d) && d.kind == .Working && !d.root.is_empty() {
             .Some((d.root.clone(), d.path.clone(), d.untracked))
         } else { .None }
     let .Some((root, path, untracked)) = meta else { return }
-    let result = vena.git_discard(root, path, untracked)
-    if result is .Some(why) { s.say(git_note(why)); return }
-    s.git_done()
-    s.git_docs_reload()
+    git_request_discard(mut s, root, path, untracked)
 }
 
 pub fn App.diff_stage_file(mut s: App) needs { std.sys.Fs, std.sys.Process } {
@@ -313,15 +317,46 @@ pub fn App.diff_hot(mut s: App, on: bool) {
     s.docs[s.at].diff = .Some(move d)
 }
 
-pub fn App.git_revert_file(mut s: App, slot: GitSlot) needs { std.sys.Fs, std.sys.Process } {
+pub fn App.git_revert_file(mut s: App, slot: GitSlot) needs { std.sys.Fs } {
     if slot.header || slot.folder || slot.staged || slot.file >= s.git_files.len() { return }
     let root = git_root_of(s)
     if root.is_empty() { s.say("Open a folder first"); return }
     let f = s.git_files[slot.file]
-    let result = vena.git_discard(root, f.path, f.untracked)
-    if result is .Some(why) { s.say(git_note(why)); return }
-    s.git_done()
-    s.git_docs_reload()
+    if f.conflict { s.say("Resolve the conflict before discarding"); return }
+    git_request_discard(mut s, root, f.path, f.untracked)
+}
+
+fn App.git_revert_yes(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(target) = std.mem.replace(mut s.git_confirm, .None) else { return }
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    match move target {
+        .All => {
+            // Discard all unstaged changes
+            for f in s.git_files {
+                if !f.unstaged() { continue }
+                let result = vena.git_discard(root, f.path, f.untracked)
+                if result is .Some(why) { s.say(git_note(why)); return }
+            }
+            s.git_done()
+            s.git_docs_reload()
+        },
+        .Folder(prefix) => {
+            let result = vena.git_discard_in(root, s.git_files, prefix)
+            s.git_apply(result)
+        },
+        .File { root: captured, path, untracked, stamp } => {
+            if git_root_of(s) != captured { s.say("The folder changed. Nothing was discarded"); return }
+            if vena.stamp(git_file_path(captured, path)) != stamp {
+                s.say("The file changed after the request. Nothing was discarded")
+                return
+            }
+            let result = vena.git_discard(captured, path, untracked)
+            if result is .Some(why) { s.say(git_note(why)); return }
+            s.git_done()
+            s.git_docs_reload()
+        },
+    }
 }
 
 fn App.open_git_diff(mut s: App, slot: GitSlot, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
@@ -350,25 +385,29 @@ fn App.open_git_diff(mut s: App, slot: GitSlot, mut cmds: ui.Cmds<Msg>) needs { 
     cmds.focus(code_id())
 }
 
-fn App.git_down(mut s: App, i: u64, x: f32, w: f32, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+fn App.git_row(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     if i >= s.git_slots.len() { return }
     let slot = s.git_slots[i].clone()
-    if slot.header {
-        s.git_sel = i
-        if x >= w - 32.0 {
-            if slot.staged { s.git_unstage_all() } else { s.git_stage_all() }
-        }
-        return
-    }
+    if slot.header { return }
     s.git_sel = i
-    if slot.folder { s.git_toggle_folder(slot); return }
-    if slot.staged {
-        if x >= w - 32.0 { s.git_toggle(slot) } else { s.open_git_diff(slot, mut cmds) }
+    if slot.folder {
+        s.git_toggle_folder(slot)
+        cmds.focus(rows_id())
         return
     }
-    if x >= w - 32.0 { s.git_toggle(slot); return }
-    if x >= w - 54.0 { s.git_revert_file(slot); return }
     s.open_git_diff(slot, mut cmds)
+}
+
+fn App.git_toggle_row(mut s: App, i: u64) needs { std.sys.Fs, std.sys.Process } {
+    if i >= s.git_slots.len() { return }
+    let slot = s.git_slots[i].clone()
+    s.git_toggle(slot)
+}
+
+fn App.git_discard_row(mut s: App, i: u64) needs { std.sys.Fs } {
+    if i >= s.git_slots.len() { return }
+    let slot = s.git_slots[i].clone()
+    s.git_revert_file(slot)
 }
 
 fn App.git_key(mut s: App, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {

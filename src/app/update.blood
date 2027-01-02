@@ -69,7 +69,11 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .GitStageAll => s.git_stage_all()
         .GitUnstageAll => s.git_unstage_all()
         .GitCommit => s.git_commit()
-        .GitDown { i, x, w } => s.git_down(i, x, w, mut cmds)
+        .GitRevertYes => s.git_revert_yes()
+        .GitRevertNo => s.git_confirm = .None
+        .GitRow(i) => s.git_row(i, mut cmds)
+        .GitToggle(i) => s.git_toggle_row(i)
+        .GitDiscard(i) => s.git_discard_row(i)
         .GitKey(key, mods) => s.git_key(key, mods, mut cmds)
         .DiffWheel(dx, dy, x) => s.diff_scroll(dx, dy, x)
         .DiffKey(key) => s.diff_key(key)
@@ -83,7 +87,6 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .DiffRevert => s.diff_revert_file()
         .DiffStage => s.diff_stage_file()
         .GitOver(i) => s.git_over = i
-        .GitTopHot(on) => s.git_top_hot = on
         .SideHot(on) => { s.side_hot = on; s.pointer = if on { .ResizeEW } else { .Default } }
         .TermHot(on) => { s.term_hot = on; s.pointer = if on { .ResizeNS } else { .Default } }
         .Show(side) => {
@@ -128,6 +131,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Pick(i) => s.take(i, mut cmds)
         .Picked => s.take(s.mark, mut cmds)
         .Escape => {
+            if s.git_confirm is .Some(_) { s.git_confirm = .None; return }
             if s.menu is .Some(_) { s.menu = .None; if s.files.focused { cmds.focus(rows_id()); return } }
             else if s.leave is .Some(_) { s.leave = .None }
             else if s.list is .Some(_) { s.list = .None }

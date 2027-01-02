@@ -24,8 +24,9 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
         if s.list is .Some(list) { chooser(s, mut v, list, size.w) }
         if s.menu is .Some(m) { popup(s, mut v, m, size) }
         if s.leave is .Some(leave) { question(s, mut v, leave, size.w) }
+        if s.git_confirm is .Some(_) { discard_question(s, mut v, size.w) }
     }
-    if s.list is .None && s.leave is .None && s.menu is .None { shortcuts(s, mut v) }
+    if s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None { shortcuts(s, mut v) }
 }
 
 /// The edge of the sidebar, which can be dragged.
@@ -54,6 +55,10 @@ priv fn grip(s: App, mut v: ui.View<Msg>, at: f32) {
 /// A box over the window blocks the keys that are declared outside it, so an open box declares them itself.
 priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
+    if s.git_confirm is .Some(_) {
+        v.key(.Enter, ui.Mods {}, .GitRevertNo)
+        return
+    }
     if s.leave is .Some(_) {
         v.key(.Enter, ui.Mods {}, .Answer(.Save))
         return

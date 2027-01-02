@@ -110,10 +110,15 @@ test "source rows report the hovered row" {
         t.app.git_slots = git_slots_for(t.app.git_files, [])
         t.paint()
         t.event(.Move { x: 120.0, y: 20.0 })
-        assert t.app.git_top_hot
+        assert t.app.git_over is .None
+        t.event(.Move { x: 120.0, y: BAR_H + HEAD_H / 2.0 })
+        let head = side_id().child("head")
+        assert t.scene.rect_of(head.child("refresh").child("action")) is .Some(_)
+        assert t.scene.rect_of(head.child("stage").child("action")) is .None
+        assert t.scene.rect_of(head.child("unstage").child("action")) is .None
         let top = BAR_H + HEAD_H + GIT_FORM_H
         t.event(.Move { x: 120.0, y: top + 13.0 })
-        assert !t.app.git_top_hot && t.app.git_over == .Some(0)
+        assert t.app.git_over == .Some(0)
         t.event(.Move { x: 120.0, y: top + ROW_H + 13.0 })
         assert t.app.git_over == .Some(1)
         t.event(.Move { x: 120.0, y: top + 2.0 * ROW_H + 13.0 })
@@ -150,5 +155,37 @@ test "diff scrolls horizontally and resizes the split" {
         assert !released.grip && released.split > before
         assert vena.diff_piece("abcdef", 2, 3) == "cde"
         assert vena.diff_piece("a\tb", 1, 4) == "    "
+    }
+}
+
+test "a click on a changed file's row opens its diff, and discard asks before it writes" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let original = on_disk("/work/plan.txt")?
+        t.app.side_on = true
+        t.app.side = .Source
+        t.app.git_root = "/work"
+        t.app.git_files = [vena.GitFile { path: "plan.txt", work: '?', untracked: true }]
+        t.app.git_slots = git_slots_for(t.app.git_files, [])
+        t.paint()
+        t.click(120.0, BAR_H + HEAD_H + GIT_FORM_H + 1.5 * ROW_H)
+        let .Some(opened) = t.doc().diff else { assert false; return }
+        assert opened.kind == .Working && opened.path == "plan.txt" && opened.new_text == original
+        let revert = rows_id().child("list").index(1).child("revert").child("action")
+        let .Some(box) = t.scene.rect_of(revert) else { assert false; return }
+        t.click(box.x + box.w / 2.0, box.y + box.h / 2.0)
+        let .Some(.File { path, .. }) = t.app.git_confirm else { assert false; return }
+        assert path == "plan.txt"
+        assert on_disk("/work/plan.txt")? == original
+        t.press(.Escape)
+        assert t.app.git_confirm is .None
+        assert on_disk("/work/plan.txt")? == original
+        t.tell(.DiffRevert)
+        let .Some(.File { path, .. }) = t.app.git_confirm else { assert false; return }
+        assert path == "plan.txt"
+        assert on_disk("/work/plan.txt")? == original
+        t.press(.Escape)
+        assert t.app.git_confirm is .None
+        assert on_disk("/work/plan.txt")? == original
     }
 }

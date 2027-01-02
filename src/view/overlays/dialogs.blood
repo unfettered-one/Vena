@@ -158,3 +158,27 @@ priv fn question(s: App, mut v: ui.View<Msg>, leave: Leave, w: f32) {
         }
     }
 }
+
+priv fn discard_question(s: App, mut v: ui.View<Msg>, w: f32) {
+    let .Some(target) = s.git_confirm.clone() else { return }
+    let look = over(mut v)
+    v.col("discard", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
+        shortcuts(s, mut v)
+        let box = sheet(mut v, s.look, std.num.min(w - 40.0, 420.0))
+        v.col("sheet", ui.Box { gap: 12.0, pad: ui.Insets.all(18.0), ..box }) { mut v =>
+            v.describe_dialog()
+            let title = match move target {
+                .All => "Discard all unstaged changes?",
+                .Folder(prefix) => "Discard changes in $prefix?",
+                .File { path, .. } => "Discard changes to ${vena.base(path)}?",
+            }
+            v.text("title", title, words(mut v, s.look.ink, 15.0, ui.FACE_SEMIBOLD))
+            v.text("text", "This cannot be undone.", words(mut v, s.look.quiet, 12.5, ui.FACE_REGULAR))
+            v.row("say", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                ui.kit.button(mut v, "stay", "Cancel", ui.kit.ButtonStyle {}, s.look.kit(), .GitRevertNo)
+                ui.kit.button(mut v, "discard", "Discard", ui.kit.ButtonStyle { kind: .Danger }, s.look.kit(), .GitRevertYes)
+            }
+        }
+    }
+}

@@ -260,3 +260,21 @@ pub fn git_discard(root: str, path: str, untracked: bool) -> Option<str> needs {
     }
     .None
 }
+
+
+pub fn git_discard_all(root: str, files: [GitFile]) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    for f in files {
+        if !f.untracked { continue }
+        if git_discard(root, f.path, true) is .Some(why) { return .Some(why) }
+    }
+    .None
+}
+
+pub fn git_discard_in(root: str, files: [GitFile], prefix: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    for f in files {
+        if !f.path.starts_with(prefix) { continue }
+        if !f.untracked { continue }
+        if git_discard(root, f.path, true) is .Some(why) { return .Some(why) }
+    }
+    .None
+}
