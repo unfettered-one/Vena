@@ -6,11 +6,12 @@ pub enum Command {
     OpenFolder, OpenFile, NewFile, MakeFile, NewFolder, Save, SaveAs, SaveAll, CloseTab, CloseFolder, Undo, Redo, Find, Search, GoFile, GoLine, Palette
     Comment, NextTab, LastTab, Define, Describe, NextProblem, ShowProblems, ToggleSide, ShowFiles, ToggleTerm, NewTerm, Quit
     Open, Rename, Duplicate, CopyFile, CutFile, PasteFile, CopyPath, CopyShort, TermHere, Reveal, Trash, UndoFile, CollapseAll
+    ShowSource, GitStageAll, GitUnstageAll, GitCommit, GitMessage, GitRefresh
 }
 
 priv const FINDER: str = if vena.MAC { "Reveal in Finder" } else { "Show in Folder" }
 
-pub const COMMANDS: [(Command, str, str); 42] = [
+pub const COMMANDS: [(Command, str, str); 48] = [
     (.GoFile, "Go to File…", "P"), (.OpenFolder, "Open Folder…", "⇧O"), (.OpenFile, "Open File…", "O")
     (.NewFile, "New Tab", "N"), (.MakeFile, "New File…", ""), (.NewFolder, "New Folder…", ""), (.Save, "Save", "S"), (.SaveAs, "Save As…", "⇧S")
     (.SaveAll, "Save All", ""), (.CloseTab, "Close Tab", "W"), (.CloseFolder, "Close Folder", ""), (.Undo, "Undo", "Z"), (.Redo, "Redo", "⇧Z")
@@ -23,6 +24,8 @@ pub const COMMANDS: [(Command, str, str); 42] = [
     (.Open, "Open", ""), (.Rename, "Rename…", ""), (.Duplicate, "Duplicate", ""), (.CopyFile, "Copy", ""), (.CutFile, "Cut", ""), (.PasteFile, "Paste", "")
     (.CopyPath, "Copy Path", ""), (.CopyShort, "Copy Relative Path", ""), (.TermHere, "Open in Terminal", ""), (.Reveal, FINDER, "")
     (.Trash, "Move to Trash", ""), (.UndoFile, "Undo File Change", ""), (.CollapseAll, "Close All Folders", "")
+    (.ShowSource, "Show Source Control", ""), (.GitStageAll, "Stage All Changes", ""), (.GitUnstageAll, "Unstage All Changes", "")
+    (.GitCommit, "Commit Staged Changes", "↩"), (.GitMessage, "Write Commit Message…", ""), (.GitRefresh, "Refresh Source Control", "")
 ]
 
 /// The name and the keys of a command.
@@ -45,7 +48,12 @@ fn App.new_term(mut s: App, dir: str, mut cmds: ui.Cmds<Msg>) {
     let lay = s.lay(s.win)
     let id = s.next_term
     s.next_term += 1
-    s.terms.push(vena.Term.of(id, lay.main_w, s.term_h - DOCK_BAR_H, s.metrics, FONT))
+    let term = vena.Term.of(id, lay.main_w, s.term_h - DOCK_BAR_H, s.metrics, FONT)
+    term.pane.mono_face = APP_MONO
+    term.pane.bold_face = APP_BOLD
+    term.pane.italic_face = APP_MONO
+    term.pane.set_custom_theme(s.look.terminal(), if s.look.dark { .Dark } else { .Light })
+    s.terms.push(move term)
     s.fresh.push((id, dir.clone()))
     s.term_at = s.terms.len() - 1
     s.term_on = true
@@ -61,7 +69,7 @@ pub fn App.drop_term(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     if s.terms.is_empty() { s.term_on = false; cmds.focus(code_id()) } else { cmds.focus(term_id()) }
 }
 
-fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     match c {
         .OpenFolder => s.ask = .Some(.Folder)
         .OpenFile => s.ask = .Some(.File)
@@ -131,5 +139,17 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } 
         .Trash => if !s.files.picked.is_empty() { s.bin() }
         .UndoFile => s.undo_files()
         .CollapseAll => { s.tree.collapse(); s.slide = 0.0 }
+        .ShowSource => {
+            s.side = .Source
+            s.side_on = true
+            s.git_old = true
+            s.scroll_side(0.0)
+            cmds.focus(rows_id())
+        }
+        .GitStageAll => s.git_stage_all()
+        .GitUnstageAll => s.git_unstage_all()
+        .GitCommit => s.git_commit()
+        .GitMessage => { s.side = .Source; s.side_on = true; cmds.focus(git_message_id()) }
+        .GitRefresh => s.git_refresh()
     }
 }

@@ -11,35 +11,43 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             v.col("main", ui.Box { w: .Fixed(lay.main_w), h: .Fill, style: v.style(ui.Style { bg: .Some(l.back), clip_children: true }) }) { mut v =>
                 tabs(s, mut v, lay)
                 if s.find.on { finder(s, mut v, lay) }
-                if s.at < s.docs.len() { text(s, mut v, s.docs[s.at], s.pane_in(lay)) } else { welcome(s, mut v, lay) }
+                if s.at < s.docs.len() {
+                    if s.docs[s.at].diff is .Some(_) { diff_pane(s, mut v, s.docs[s.at], s.pane_in(lay)) }
+                    else { text(s, mut v, s.docs[s.at], s.pane_in(lay)) }
+                } else { welcome(s, mut v, lay) }
                 if s.term_on { dock(s, mut v, lay) }
                 status(s, mut v)
             }
         }
-        if lay.side_w > 0.0 { grip(mut v, l, lay.side_w) }
+        if lay.side_w > 0.0 { grip(s, mut v, lay.side_w) }
         if s.files.carry is .Some(c) && c.moved { ghost(mut v, l, c) }
         if s.list is .Some(list) { chooser(s, mut v, list, size.w) }
         if s.menu is .Some(m) { popup(s, mut v, m, size) }
         if s.leave is .Some(leave) { question(s, mut v, leave, size.w) }
+        if s.git_confirm is .Some(_) { discard_question(s, mut v, size.w) }
     }
-    if s.list is .None && s.leave is .None && s.menu is .None { shortcuts(s, mut v) }
+    if s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None { shortcuts(s, mut v) }
 }
 
 /// The edge of the sidebar, which can be dragged.
-priv fn grip(mut v: ui.View<Msg>, l: Look, at: f32) {
+priv fn grip(s: App, mut v: ui.View<Msg>, at: f32) {
+    let l = s.look
+    let hot = s.side_hot
     v.row("grip", ui.Box { h: .Fill }) { mut v =>
         v.spacer("s", .Fixed(at - 3.0), .Fill)
         v.stack("edge", ui.Box { w: .Fixed(6.0), h: .Fill }) { mut v =>
             v.row("line", ui.Box { h: .Fill }) { mut v =>
                 v.spacer("s", .Fixed(2.0), .Fill)
-                v.rect("r", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.edge) }) })
+                v.rect("r", ui.Box { w: .Fixed(if hot { 2.0 } else { 1.0 }), h: .Fill, style: v.style(ui.Style { bg: .Some(if hot { l.accent } else { l.edge }), radius: 1.0 }) })
             }
         }
         v.on_input({ move e => match e.kind {
             .Down { button: .Left, .. } => .Take
-            .Move => if e.x < 0.0 || e.x > 6.0 { .Send(.Width(e.rect.x + e.x)) } else { .Send(.Point(.ResizeEW)) }
-            .Up { .. } | .Leave => .Send(.Point(.Default))
-            _ => .Pass
+            .Move => if e.x < 0.0 || e.x > 6.0 { .Send(.Width(e.rect.x + e.x)) }
+                else if !hot { .Send(.SideHot(true)) } else { .Pass },
+            .Up { .. } => if e.x >= 0.0 && e.x <= 6.0 { .Send(.SideHot(true)) } else { .Send(.SideHot(false)) },
+            .Leave => .Send(.SideHot(false)),
+            _ => .Pass,
         } })
     }
 }
@@ -47,6 +55,10 @@ priv fn grip(mut v: ui.View<Msg>, l: Look, at: f32) {
 /// A box over the window blocks the keys that are declared outside it, so an open box declares them itself.
 priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
+    if s.git_confirm is .Some(_) {
+        v.key(.Enter, ui.Mods {}, .GitRevertNo)
+        return
+    }
     if s.leave is .Some(_) {
         v.key(.Enter, ui.Mods {}, .Answer(.Save))
         return
@@ -95,6 +107,7 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'M' }, more, .Do(.ShowProblems))
     v.key(.Char { ch: 'j' }, more, .Do(.NewTerm))
     v.key(.Char { ch: 'J' }, more, .Do(.NewTerm))
+    v.key(.Enter, cmd, .Do(.GitCommit))
     v.key(.Char { ch: ']' }, more, .Do(.NextTab))
     v.key(.Char { ch: '}' }, more, .Do(.NextTab))
     v.key(.Char { ch: '[' }, more, .Do(.LastTab))

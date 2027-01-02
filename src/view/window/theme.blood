@@ -14,6 +14,7 @@ pub struct Look {
     back: ui.Color
     /// Over the blurred desktop, where there is one.
     side: ui.Color
+    chrome: ui.Color
     raised: ui.Color
     edge: ui.Color
     lit: ui.Color
@@ -26,51 +27,75 @@ pub struct Look {
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
-/// White or black over the background, as strong as it looks. The window mixes colours by their light, which makes white too strong.
-priv fn wash(dark: bool, a: f32) -> ui.Color {
-    let light: fn(f32) -> f32 = { x => std.f32.pow(x, 2.2) }
-    let base = light(0.12)
-    if dark { ui.Color.from_rgb(0xffffff, (light(0.12 + 0.88 * a) - base) / (1.0 - base)) } else { ui.Color.from_rgb(0x000000, 1.0 - light(1.0 - a)) }
+fn accent_ink(accent: ui.Color) -> ui.Color {
+    let luminance = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b
+    if luminance > 0.179 { rgb(0x000000) } else { rgb(0xffffff) }
 }
+
+priv const DARK_CANVAS: u32 = 0x171a21
+priv const LIGHT_CANVAS: u32 = 0xfbfbfd
 
 pub fn Look.of(dark: bool, accent: u32) -> Look {
     let tint = rgb(accent)
     Look {
         dark, accent: tint
-        ink: wash(dark, if dark { 0.88 } else { 0.86 }), soft: wash(dark, 0.7), quiet: wash(dark, 0.5), faint: wash(dark, 0.28)
-        back: rgb(if dark { 0x1f1f21 } else { 0xffffff })
-        side: if vena.MAC { ui.Color.from_rgb(if dark { 0x1c1c1e } else { 0xf4f4f6 }, if dark { 0.8 } else { 0.6 }) } else { rgb(if dark { 0x28282a } else { 0xf0f0f2 }) }
-        raised: rgb(if dark { 0x2c2c2e } else { 0xfafafa })
-        edge: wash(dark, if dark { 0.1 } else { 0.09 }), lit: wash(dark, if dark { 0.08 } else { 0.06 }), here: wash(dark, if dark { 0.04 } else { 0.035 })
-        picked: ui.Color.with_alpha(tint, if dark { 0.38 } else { 0.24 })
-        warn: rgb(if dark { 0xffb340 } else { 0xb25a00 }), bad: rgb(if dark { 0xff6961 } else { 0xd70015 }), good: rgb(if dark { 0x4fd67a } else { 0x1f8a3b })
+        ink: rgb(if dark { 0xf2f4f8 } else { 0x1c2330 })
+        soft: rgb(if dark { 0xc3cad6 } else { 0x424c5e })
+        quiet: rgb(if dark { 0x98a2b5 } else { 0x566175 })
+        faint: rgb(if dark { 0x778298 } else { 0x687387 })
+        back: rgb(if dark { DARK_CANVAS } else { LIGHT_CANVAS })
+        side: ui.Color.from_rgb(if dark { 0x232833 } else { 0xeceef2 }, if vena.MAC { 0.82 } else { 1.0 })
+        chrome: rgb(if dark { 0x1e232d } else { 0xf0f2f6 })
+        raised: rgb(if dark { 0x2b3240 } else { 0xffffff })
+        edge: ui.Color.from_rgb(if dark { 0xb9cdf4 } else { 0x32466e }, if dark { 0.09 } else { 0.11 })
+        lit: ui.Color.from_rgb(if dark { 0xb9cdf4 } else { 0x32466e }, 0.055)
+        here: rgb(if dark { 0x1d222c } else { 0xf2f5fb })
+        picked: ui.Color.with_alpha(tint, if dark { 0.16 } else { 0.14 })
+        warn: rgb(if dark { 0xffb457 } else { 0x955017 })
+        bad: rgb(if dark { 0xff8b86 } else { 0xb82b39 })
+        good: rgb(if dark { 0x7ddba4 } else { 0x216d48 })
     }
 }
 
 fn Look.kit(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
 
 pub fn Look.terminal(l: Look) -> ui.terminal.Theme {
-    if l.dark { ui.terminal.Theme { bg: vt.Rgb { r: 0x1f, g: 0x1f, b: 0x21 }, ..ui.terminal.Theme.dark() } }
-    else { ui.terminal.Theme { bg: vt.Rgb { r: 0xff, g: 0xff, b: 0xff }, ..ui.terminal.Theme.light() } }
+    let base = if l.dark { ui.terminal.Theme.dark() } else { ui.terminal.Theme.light() }
+    let canvas = if l.dark { DARK_CANVAS } else { LIGHT_CANVAS }
+    ui.terminal.Theme { bg: vt.Rgb { r: (canvas >> 16).to_u8(), g: ((canvas >> 8) & 255).to_u8(), b: (canvas & 255).to_u8() }, ..base }
 }
 
-fn code_font() -> ui.Font { ui.Font.sized(FONT, ui.FACE_MONO) }
+const APP_MONO: u8 = ui.FACE_USER
+const APP_MEDIUM: u8 = ui.FACE_USER + 1u8
+const APP_SEMIBOLD: u8 = ui.FACE_USER + 2u8
+const APP_BOLD: u8 = ui.FACE_USER + 3u8
+
+fn app_font(size: f32, face: u8) -> ui.Font {
+    let slot = if face == ui.FACE_MEDIUM { APP_MEDIUM }
+        else if face == ui.FACE_SEMIBOLD { APP_SEMIBOLD }
+        else if face == ui.FACE_BOLD { APP_BOLD }
+        else { APP_MONO }
+    ui.Font.sized(size, slot)
+}
+
+fn code_font() -> ui.Font { app_font(FONT, ui.FACE_MONO) }
 
 fn words(mut v: ui.View<Msg>, ink: ui.Color, size: f32, face: u8) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(size, face) })
+    v.style(ui.Style { color: .Some(ink), font: app_font(size, face) })
 }
 
 fn tone_ink(l: Look, t: syntax.Tone) -> ui.Color {
     let (dark, light): (u32, u32) = match t {
-        .Property | .Parameter => (0x8fc7e8, 0x2b5f80)
-        .StringLit | .Addition => (0xff8c78, 0xc02a1b)
-        .Number | .Constant => (0xd8ca7e, 0x2a22c9)
-        .Keyword => (0xff7ab2, 0x9d2494)
-        .Type => (0x7fdcff, 0x13657d)
-        .Function => (0x84c9b9, 0x2c6b71)
-        .Deletion => (0xff6961, 0xd70015)
-        .Comment => (0x808b97, 0x66727e)
-        .Punctuation | .Operator => return l.soft
+        .Property | .Parameter => (0xa7bfe8, 0x315b89)
+        .StringLit => (0xe8b08a, 0x8a4227)
+        .Number | .Constant => (0xd9c08a, 0x75551b)
+        .Keyword => (0xc8a8ea, 0x70469b)
+        .Type => (0x8acbd7, 0x216577)
+        .Function => (0x98cbb2, 0x27694e)
+        .Addition => return l.good
+        .Deletion => return l.bad
+        .Comment => (0x8b96ab, 0x5e6c82)
+        .Punctuation | .Operator => (0xa0abc1, 0x546680)
         _ => return l.ink
     }
     rgb(if l.dark { dark } else { light })
@@ -110,7 +135,7 @@ fn cross(mut v: ui.View<Msg>, l: Look, move msg: Msg) {
 
 fn field_look(mut v: ui.View<Msg>, l: Look, empty: bool) -> ui.FieldSpec {
     let st = v.style(ui.Style {
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR), bg: .Some(l.lit), color: .Some(if empty { l.quiet } else { l.ink })
+        font: app_font(12.5, ui.FACE_REGULAR), bg: .Some(l.lit), color: .Some(if empty { l.quiet } else { l.ink })
         caret_ink: .Some(l.accent), border: .Some(l.edge), border_w: 1.0, radius: 7.0
     })
     ui.FieldSpec { h: .Fixed(28.0), style: st }

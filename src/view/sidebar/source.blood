@@ -1,0 +1,66 @@
+/// The rows of the Source Control panel.
+namespace vena.app
+
+fn git_form(s: App, mut v: ui.View<Msg>) {
+    let l = s.look
+    v.row("git", ui.Box { h: .Fixed(GIT_FORM_H), gap: 6.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) }) { mut v =>
+        let spec = ui.FieldSpec { w: .Fill, ..field_look(mut v, l, s.git_message.is_empty()) }
+        v.field("message", "Commit message", s.git_message, spec, { move t => Msg.GitMessage(move t) })
+        let can = !s.git_message.trim().is_empty() && s.git_staged_count() > 0
+        let st = v.style(ui.Style {
+            bg: .Some(if can { l.accent } else { l.lit }), hover_bg: .Some(if can { l.accent } else { l.lit })
+            color: .Some(if can { accent_ink(l.accent) } else { l.quiet })
+            font: app_font(12.0, ui.FACE_MEDIUM), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0)
+        })
+        v.button_styled("commit", "Commit", st, .GitCommit)
+        v.describe(0u8, "Commit staged changes")
+    }
+}
+
+priv fn source_row(s: App, mut v: ui.View<Msg>, i: u64) {
+    let l = s.look
+    if i >= s.git_slots.len() { return }
+    let slot = s.git_slots[i]
+    if slot.header {
+        let count = if slot.staged { s.git_staged_count() } else { s.git_unstaged_count() }
+        let title = if slot.staged { "Staged Changes" } else { "Changes" }
+        let over = s.git_over == .Some(i)
+        v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 6.0, style: v.style(ui.Style { bg: .Some(if over { l.lit } else { ui.Color.clear() }), pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+            v.text_box("title", title, .Fill, .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_SEMIBOLD))
+            v.text("n", "$count", words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
+            mark(mut v, l, "all", if slot.staged { "Unstage all changes" } else { "Stage all changes" }, if slot.staged { "minus" } else { "plus" }, false, if slot.staged { Msg.GitUnstageAll } else { Msg.GitStageAll })
+        }
+        return
+    }
+    let picked = i == s.git_sel
+    let over = s.git_over == .Some(i)
+    let bg = if picked { l.picked } else if over { l.lit } else { ui.Color.clear() }
+    let left = 10.0 + slot.depth.to_f32() * 14.0
+    if slot.folder {
+        v.row_ix(i, ui.Box { h: .Fixed(ROW_H), gap: 5.0, align: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: 5.0, pad: ui.Insets { left: left, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+            v.on_click(.GitRow(i))
+            v.system_symbol("chev", if slot.open { "chevron.down" } else { "chevron.right" }, 11.0, 8.5, 2u8, .Color { color: l.quiet })
+            v.system_symbol("icon", if slot.open { "folder" } else { "folder.fill" }, 17.0, 12.0, 1u8, .Color { color: l.accent })
+            v.text_box("name", slot.name, .Fill, .Fixed(16.0), words(mut v, l.ink, 12.5, ui.FACE_MEDIUM))
+            if slot.mark is .Some(m) {
+                v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(mark_ink(l, m)), radius: 2.5 }) })
+            }
+        }
+        return
+    }
+    if slot.file >= s.git_files.len() { return }
+    let f = s.git_files[slot.file]
+    let m = f.mark()
+    let letter = match m { .Changed => "M", .Added => "A", .Untracked => "U", .Deleted => "D", .Conflict => "!" }
+    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), gap: 6.0, align: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: 5.0, pad: ui.Insets { left: left, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
+        v.on_click(.GitRow(i))
+        if slot.depth > 0 { v.spacer("chev", .Fixed(11.0), .Fill) }
+        icon(mut v, l, vena.base(f.path))
+        v.text_box("name", vena.base(f.path), .Fill, .Fixed(16.0), words(mut v, l.ink, 12.5, ui.FACE_REGULAR))
+        v.text("mark", letter, words(mut v, mark_ink(l, m), 11.0, ui.FACE_SEMIBOLD))
+        if !slot.staged && !(m is .Conflict) {
+            mark(mut v, l, "revert", "Discard file changes", "arrow.uturn.backward", false, .GitDiscard(i))
+        }
+        mark(mut v, l, "act", if slot.staged { "Unstage file" } else { "Stage file" }, if slot.staged { "minus" } else { "plus" }, false, .GitToggle(i))
+    }
+}

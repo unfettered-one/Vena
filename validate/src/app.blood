@@ -73,6 +73,100 @@ fn app_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys
     let p = Spot { app: app.clone(), home: "$at/home", folder: "$at/demo", file: "$at/demo/src/main.blood" }
     first_use(mut r, p) catch { std.sys.IoError { .. } => r.add("the app starts", false) }
     second_use(mut r, p) catch { std.sys.IoError { .. } => r.add("the app starts again", false) }
+    git_use(mut r, app, at) catch { std.sys.IoError { .. } => r.add("the git session starts", false) }
+}
+
+fn command(pid: u64, name: str) needs { MacKeys, std.sys.Clock } {
+    press(pid, KEY_P, CMD)
+    wait(250)
+    types(pid, ">", 15)
+    wait(300)
+    types(pid, name, 25)
+    wait(300)
+    press(pid, KEY_RETURN)
+    wait(500)
+}
+
+fn git_until_has(root: str, words: Vec<str>, needle: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..60 {
+        if git_run(root, words.clone()).contains(needle) { return true }
+        wait(100)
+    }
+    false
+}
+
+fn git_until_clean(root: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..60 {
+        if git_run(root, ["git", "status", "--porcelain"]).trim().is_empty() { return true }
+        wait(100)
+    }
+    false
+}
+
+fn git_until_none(root: str, words: Vec<str>, needles: [str]) -> bool needs { std.sys.Process, std.sys.Clock } {
+    for _ in 0..60 {
+        let out = git_run(root, words.clone())
+        let found = false
+        for n in needles { if out.contains(n) { found = true } }
+        if !found { return true }
+        wait(100)
+    }
+    false
+}
+
+fn git_run(root: str, words: Vec<str>) -> str needs { std.sys.Process } {
+    match run(words, root) {
+        .Ok(out) => out
+        .Err(why) => why
+    }
+}
+
+fn git_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = "$at/gitproj"
+    let home = "$at/git-home"
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.write_text("$root/a.txt", "one\n")?
+    let _ = git_run(root, ["git", "init", "--template=", "-b", "main"])
+    let _ = git_run(root, ["git", "config", "user.name", "Vena Validate"])
+    let _ = git_run(root, ["git", "config", "user.email", "vena@example.com"])
+    let _ = git_run(root, ["git", "config", "commit.gpgsign", "false"])
+    let _ = git_run(root, ["git", "add", "a.txt"])
+    let _ = git_run(root, ["git", "commit", "-q", "-m", "initial"])
+    std.sys.write_text("$root/a.txt", "two\n")?
+    std.sys.write_text("$root/b.txt", "new\n")?
+    let p = Spot { app: app.clone(), home: home.clone(), folder: root.clone(), file: "$root/a.txt" }
+    let c = p.start([root.clone()])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("the git app starts", alive(pid))
+
+    command(pid, "show source")
+    press(pid, KEY_RETURN)
+    wait(700)
+    r.add("source control opens a diff tab", alive(pid), ACCESSIBILITY_HINT)
+    press(pid, KEY_W, CMD)
+    wait(600)
+
+    command(pid, "stage all")
+    let staged = git_until_has(root, ["git", "diff", "--cached", "--name-only"], "b.txt")
+    if !staged { command(pid, "stage all") }
+    let staged = staged && git_until_has(root, ["git", "diff", "--cached", "--name-only"], "a.txt")
+        && git_until_has(root, ["git", "diff", "--cached", "--name-only"], "b.txt")
+    r.add("stage all stages every change", staged, git_run(root, ["git", "status", "--short"]))
+    command(pid, "unstage all")
+    r.add("unstage all clears the index", git_until_none(root, ["git", "diff", "--cached", "--name-only"], ["a.txt", "b.txt"]))
+    command(pid, "stage all")
+    let restaged = git_until_has(root, ["git", "diff", "--cached", "--name-only"], "a.txt")
+    if !restaged { command(pid, "stage all") }
+    let restaged = restaged && git_until_has(root, ["git", "diff", "--cached", "--name-only"], "b.txt")
+    command(pid, "commit message")
+    types(pid, "first commit")
+    command(pid, "commit staged")
+    let committed = git_until_has(root, ["git", "log", "-1", "--pretty=%B"], "first commit") && git_until_clean(root)
+    r.add("commit records the staged changes", restaged && committed, git_run(root, ["git", "status", "--short"]))
+    press(pid, KEY_Q, CMD)
+    r.add("quitting the git session", ends(mut c))
 }
 
 fn first_use(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {

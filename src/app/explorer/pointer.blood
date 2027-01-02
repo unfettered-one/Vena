@@ -82,7 +82,7 @@ fn tree_takes(key: ui.KeyIn, mods: ui.Mods) -> bool {
     }
 }
 
-pub fn App.tree_key(mut s: App, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+pub fn App.tree_key(mut s: App, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     let at = s.tree.find(s.files.cursor)
     match key {
         .Up => s.step_to(if at is .Some(i) { if i == 0 { 0 } else { i - 1 } } else { 0 }, mods.shift)

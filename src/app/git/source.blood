@@ -1,0 +1,614 @@
+/// Source control actions and the diff view model for a changed file.
+namespace vena.app
+
+fn git_shut_has(shut: [str], key: str) -> bool {
+    for s in shut { if s == key { return true } }
+    false
+}
+
+fn git_mark_better(a: Option<vena.Mark>, b: vena.Mark) -> Option<vena.Mark> {
+    let .Some(cur) = a else { return .Some(b) }
+    if cur is .Conflict { return a }
+    if b is .Conflict { return .Some(.Conflict) }
+    if cur is .Deleted { return a }
+    if b is .Deleted { return .Some(.Deleted) }
+    if cur is .Changed { return a }
+    .Some(b)
+}
+
+fn git_group_indices(files: [vena.GitFile], staged: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..files.len() {
+        let f = files[i]
+        if if staged { f.staged() } else { f.unstaged() } { out.push(i) }
+    }
+    out.sort_by({ a, b => std.text.cmp(files[a].path, files[b].path) })
+    out
+}
+
+fn git_tree_add(mut out: Vec<GitSlot>, files: [vena.GitFile], group: [u64], base: str, depth: u64, staged: bool, shut: [str]) {
+    let i: u64 = 0
+    while i < group.len() {
+        let index = group[i]
+        let f = files[index]
+        let rel = f.path[base.len()..]
+        let slash = std.text.find_byte_in(rel, 0, rel.len(), '/')
+        if slash >= rel.len() {
+            out.push(GitSlot {
+                staged: staged, file: index, depth: depth, name: rel.clone(), path: f.path.clone(),
+                mark: .Some(f.mark()),
+            })
+            i += 1
+            continue
+        }
+        let dir = rel[0..slash].clone()
+        let prefix = "$base$dir/"
+        let children: Vec<u64> = []
+        let j = i
+        let mark: Option<vena.Mark> = .None
+        while j < group.len() && files[group[j]].path.starts_with(prefix) {
+            children.push(group[j])
+            mark = git_mark_better(mark, files[group[j]].mark())
+            j += 1
+        }
+        let key = "${if staged { "S" } else { "W" }}|$prefix"
+        let open = !git_shut_has(shut, key)
+        out.push(GitSlot {
+            folder: true, staged: staged, open: open, depth: depth, name: dir, path: prefix.clone(), mark: mark,
+        })
+        if open { git_tree_add(mut out, files, children, prefix, depth + 1, staged, shut) }
+        i = j
+    }
+}
+
+fn git_slots_for(files: [vena.GitFile], shut: [str]) -> Vec<GitSlot> {
+    let out: Vec<GitSlot> = []
+    let staged = git_group_indices(files, true)
+    if staged.len() > 0 {
+        out.push(GitSlot { header: true, staged: true })
+        git_tree_add(mut out, files, staged, "", 0, true, shut)
+    }
+    let unstaged = git_group_indices(files, false)
+    if unstaged.len() > 0 {
+        out.push(GitSlot { header: true, staged: false })
+        git_tree_add(mut out, files, unstaged, "", 0, false, shut)
+    }
+    out
+}
+
+fn git_first_file(slots: [GitSlot]) -> u64 {
+    for i in 0..slots.len() { if !slots[i].header { return i } }
+    0
+}
+
+fn git_root_of(s: App) -> str {
+    if s.git_root.is_empty() { s.folder.clone() } else { s.git_root.clone() }
+}
+
+fn git_note(why: str) -> str {
+    let lines = why.lines()
+    if lines.is_empty() { "git failed" } else { lines[0].clone() }
+}
+
+fn App.git_staged_count(s: App) -> u64 {
+    let n: u64 = 0
+    for f in s.git_files { if f.staged() { n += 1 } }
+    n
+}
+
+fn App.git_unstaged_count(s: App) -> u64 {
+    let n: u64 = 0
+    for f in s.git_files { if f.unstaged() { n += 1 } }
+    n
+}
+
+fn App.git_done(mut s: App) {
+    s.git_old = true
+    s.keep = true
+}
+
+fn App.git_refresh(mut s: App) {
+    s.git_old = true
+}
+
+fn App.git_apply(mut s: App, result: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    if result is .Some(why) { s.say(git_note(why)); return }
+    s.git_done()
+    s.git_docs_reload()
+}
+
+fn App.git_toggle_folder(mut s: App, slot: GitSlot) {
+    let key = "${if slot.staged { "S" } else { "W" }}|${slot.path}"
+    if s.git_shut.contains(key) { s.git_shut.retain({ k => k != key }) }
+    else { s.git_shut.push(key) }
+    s.git_slots = git_slots_for(s.git_files, s.git_shut)
+}
+
+pub fn App.git_toggle(mut s: App, slot: GitSlot) needs { std.sys.Fs, std.sys.Process } {
+    if slot.header || slot.folder || slot.file >= s.git_files.len() { return }
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    let f = s.git_files[slot.file]
+    if slot.staged {
+        let paths: Vec<str> = [f.path.clone()]
+        if !f.old.is_empty() { paths.push(f.old.clone()) }
+        let result = vena.git_unstage(root, paths)
+        s.git_apply(result)
+    } else {
+        let result = vena.git_add(root, [f.path.clone()])
+        s.git_apply(result)
+    }
+}
+
+fn App.git_stage_all(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    let result = vena.git_add_all(root)
+    s.git_apply(result)
+}
+
+fn App.git_unstage_all(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    let paths: Vec<str> = []
+    for f in s.git_files {
+        if !f.staged() { continue }
+        paths.push(f.path.clone())
+        if !f.old.is_empty() { paths.push(f.old.clone()) }
+    }
+    if paths.is_empty() { return }
+    let result = vena.git_unstage(root, paths)
+    s.git_apply(result)
+}
+
+fn App.git_commit(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    if s.git_message.trim().is_empty() { s.say("Write a commit message first"); return }
+    if s.git_staged_count() == 0 { s.say("Nothing is staged"); return }
+    let result = vena.git_commit(root, s.git_message.trim().clone())
+    if result is .Some(why) { s.say(git_note(why)); return }
+    s.git_message = ""
+    s.git_done()
+    s.git_docs_reload()
+    s.say("Committed")
+}
+
+fn git_file_path(root: str, path: str) -> str {
+    let local = path.replace("/", if std.os.target() is .Windows { "\\" } else { "/" })
+    vena.join(root, local)
+}
+
+fn git_work_text(root: str, path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(git_file_path(root, path)) ?? ""
+}
+
+fn git_write_work(root: str, path: str, text: str) -> bool needs { std.sys.Fs } {
+    let full = git_file_path(root, path)
+    let raw = std.sys.Fs.read_text(full) ?? ""
+    let body = if raw.contains("\r\n") { text.replace("\n", "\r\n") } else { text.clone() }
+    std.sys.write_text(full, body) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+fn git_diff_of(root: str, path: str, kind: vena.DiffKind, from: str, untracked: bool) -> vena.Diff needs { std.sys.Fs, std.sys.Process } {
+    let staged = kind == .Staged
+    let old_text = if staged {
+        let src = if from.is_empty() { path.clone() } else { from.clone() }
+        vena.git_blob(root, "HEAD:$src") ?? ""
+    } else if untracked {
+        ""
+    } else {
+        vena.git_blob(root, ":$path") ?? ""
+    }
+    let new_text = if staged { vena.git_blob(root, ":$path") ?? "" } else { git_work_text(root, path) }
+    let old_label = if staged { "HEAD" } else if untracked { "Empty" } else { "Index" }
+    let new_label = if staged { "Index" } else { "Working Tree" }
+    let key = "git|$root|$path|${if staged { "staged" } else { "work" }}"
+    vena.Diff.of(vena.DiffSpec {
+        key: key, title: path.clone(), old_text: old_text, new_text: new_text,
+        old_label: old_label, new_label: new_label, kind: kind, root: root.clone(),
+        path: path.clone(), from: from.clone(), untracked: untracked,
+    })
+}
+
+fn App.git_docs_reload(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let n = s.docs.len()
+    for i in 0..n {
+        let meta: Option<(str, str, vena.DiffKind, str, bool, vena.DiffLayout, f32)> =
+            if s.docs[i].diff is .Some(d) && d.kind != .Plain && !d.root.is_empty() {
+                .Some((d.root.clone(), d.path.clone(), d.kind, d.from.clone(), d.untracked, d.layout, d.top))
+            } else { .None }
+        let .Some((root, path, kind, from, untracked, layout, top)) = meta else { continue }
+        let nd = git_diff_of(root, path, kind, from, untracked)
+        nd.layout = layout
+        let p = s.pane()
+        let body_h = std.num.max(p.h - vena.DIFF_HEAD_H, 1.0)
+        let max_top = std.num.max(nd.count(layout).to_f32() * vena.LINE_H - body_h, 0.0)
+        nd.top = std.num.clamp(top, 0.0, max_top)
+        s.docs[i].diff = .Some(move nd)
+    }
+}
+
+pub fn App.diff_revert_hunk(mut s: App, h: u64) needs { std.sys.Fs } {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    let next = d.revert_hunk(h)
+    if next is .None || d.root.is_empty() || d.path.is_empty() {
+        s.docs[s.at].diff = .Some(move d)
+        return
+    }
+    let .Some(text) = next else { return }
+    if !git_write_work(d.root, d.path, text) {
+        s.docs[s.at].diff = .Some(move d)
+        s.say("The file couldn't be written")
+        return
+    }
+    let nd = vena.Diff.of(vena.DiffSpec {
+        key: d.key.clone(), title: d.title.clone(), old_text: d.old_text.clone(), new_text: text,
+        old_label: d.old_label.clone(), new_label: d.new_label.clone(), kind: d.kind,
+        root: d.root.clone(), path: d.path.clone(), from: d.from.clone(), untracked: d.untracked,
+    })
+    nd.layout = d.layout
+    nd.split = d.split
+    let p = s.pane()
+    let body_h = std.num.max(p.h - vena.DIFF_HEAD_H, 1.0)
+    let max_top = std.num.max(nd.count(nd.layout).to_f32() * vena.LINE_H - body_h, 0.0)
+    nd.top = std.num.clamp(d.top, 0.0, max_top)
+    s.docs[s.at].diff = .Some(move nd)
+    s.git_old = true
+    s.keep = true
+}
+
+fn git_request_discard(mut s: App, root: str, path: str, untracked: bool) needs { std.sys.Fs } {
+    s.git_confirm = .Some(.File {
+        root: root.clone(), path: path.clone(), untracked: untracked,
+        stamp: vena.stamp(git_file_path(root, path)),
+    })
+}
+
+pub fn App.diff_revert_file(mut s: App) needs { std.sys.Fs } {
+    if s.at >= s.docs.len() { return }
+    let meta: Option<(str, str, bool)> =
+        if s.docs[s.at].diff is .Some(d) && d.kind == .Working && !d.root.is_empty() {
+            .Some((d.root.clone(), d.path.clone(), d.untracked))
+        } else { .None }
+    let .Some((root, path, untracked)) = meta else { return }
+    git_request_discard(mut s, root, path, untracked)
+}
+
+pub fn App.diff_stage_file(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    if s.at >= s.docs.len() { return }
+    let meta: Option<(str, str, vena.DiffKind, str, vena.DiffLayout, f32)> =
+        if s.docs[s.at].diff is .Some(d) && d.kind != .Plain && !d.root.is_empty() {
+            .Some((d.root.clone(), d.path.clone(), d.kind, d.from.clone(), d.layout, d.split))
+        } else { .None }
+    let .Some((root, path, kind, from, layout, split)) = meta else { return }
+    if kind == .Working {
+        let result = vena.git_add(root, [path.clone()])
+        if result is .Some(why) { s.say(git_note(why)); return }
+        s.git_done()
+        let nd = git_diff_of(root, path, .Staged, from, false)
+        nd.layout = layout
+        nd.split = split
+        s.docs[s.at].diff = .Some(move nd)
+        s.docs[s.at].name = "${vena.base(path)} (Staged)"
+        s.git_docs_reload()
+    } else {
+        let paths: Vec<str> = [path.clone()]
+        if !from.is_empty() { paths.push(from.clone()) }
+        let result = vena.git_unstage(root, paths)
+        if result is .Some(why) { s.say(git_note(why)); return }
+        s.git_done()
+        let nd = git_diff_of(root, path, .Working, "", false)
+        nd.layout = layout
+        nd.split = split
+        s.docs[s.at].diff = .Some(move nd)
+        s.docs[s.at].name = "${vena.base(path)} (Changes)"
+        s.git_docs_reload()
+    }
+}
+
+pub fn App.diff_hot(mut s: App, on: bool) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    d.hot = on
+    if !d.grip { s.pointer = if on { .ResizeEW } else { .Default } }
+    s.docs[s.at].diff = .Some(move d)
+}
+
+pub fn App.git_revert_file(mut s: App, slot: GitSlot) needs { std.sys.Fs } {
+    if slot.header || slot.folder || slot.staged || slot.file >= s.git_files.len() { return }
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    let f = s.git_files[slot.file]
+    if f.conflict { s.say("Resolve the conflict before discarding"); return }
+    git_request_discard(mut s, root, f.path, f.untracked)
+}
+
+fn App.git_revert_yes(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(target) = std.mem.replace(mut s.git_confirm, .None) else { return }
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    match move target {
+        .All => {
+            // Discard all unstaged changes
+            for f in s.git_files {
+                if !f.unstaged() { continue }
+                let result = vena.git_discard(root, f.path, f.untracked)
+                if result is .Some(why) { s.say(git_note(why)); return }
+            }
+            s.git_done()
+            s.git_docs_reload()
+        },
+        .Folder(prefix) => {
+            let result = vena.git_discard_in(root, s.git_files, prefix)
+            s.git_apply(result)
+        },
+        .File { root: captured, path, untracked, stamp } => {
+            if git_root_of(s) != captured { s.say("The folder changed. Nothing was discarded"); return }
+            if vena.stamp(git_file_path(captured, path)) != stamp {
+                s.say("The file changed after the request. Nothing was discarded")
+                return
+            }
+            let result = vena.git_discard(captured, path, untracked)
+            if result is .Some(why) { s.say(git_note(why)); return }
+            s.git_done()
+            s.git_docs_reload()
+        },
+    }
+}
+
+fn App.open_git_diff(mut s: App, slot: GitSlot, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    if slot.header || slot.folder || slot.file >= s.git_files.len() { return }
+    let root = git_root_of(s)
+    if root.is_empty() { s.say("Open a folder first"); return }
+    let f = s.git_files[slot.file]
+    let staged = slot.staged
+    let path = f.path.clone()
+    let kind: vena.DiffKind = if staged { .Staged } else { .Working }
+    let from = if staged { f.old.clone() } else { "" }
+    let key = "git|$root|$path|${if staged { "staged" } else { "work" }}"
+    let name = "${vena.base(path)} (${if staged { "Staged" } else { "Changes" }})"
+    let diff = git_diff_of(root, path, kind, from, f.untracked)
+    for i in 0..s.docs.len() {
+        if s.docs[i].diff is .Some(prev) && prev.key == key {
+            s.docs[i].diff = .Some(move diff)
+            s.docs[i].name = name
+            s.show(i)
+            cmds.focus(code_id())
+            return
+        }
+    }
+    s.docs.push(Doc { diff: .Some(move diff), name })
+    s.show(s.docs.len() - 1)
+    cmds.focus(code_id())
+}
+
+fn App.git_row(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    if i >= s.git_slots.len() { return }
+    let slot = s.git_slots[i].clone()
+    if slot.header { return }
+    s.git_sel = i
+    if slot.folder {
+        s.git_toggle_folder(slot)
+        cmds.focus(rows_id())
+        return
+    }
+    s.open_git_diff(slot, mut cmds)
+}
+
+fn App.git_toggle_row(mut s: App, i: u64) needs { std.sys.Fs, std.sys.Process } {
+    if i >= s.git_slots.len() { return }
+    let slot = s.git_slots[i].clone()
+    s.git_toggle(slot)
+}
+
+fn App.git_discard_row(mut s: App, i: u64) needs { std.sys.Fs } {
+    if i >= s.git_slots.len() { return }
+    let slot = s.git_slots[i].clone()
+    s.git_revert_file(slot)
+}
+
+fn App.git_key(mut s: App, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    let n = s.git_slots.len()
+    if n == 0 { return }
+    match key {
+        .Up => {
+            if s.git_sel > 0 { s.git_sel -= 1 }
+            while s.git_sel > 0 && s.git_slots[s.git_sel].header { s.git_sel -= 1 }
+            s.git_bring()
+        },
+        .Down => {
+            if s.git_sel + 1 < n { s.git_sel += 1 }
+            while s.git_sel + 1 < n && s.git_slots[s.git_sel].header { s.git_sel += 1 }
+            s.git_bring()
+        },
+        .Enter => {
+            let slot = s.git_slots[s.git_sel].clone()
+            if slot.folder { s.git_toggle_folder(slot) }
+            else if !slot.header { s.open_git_diff(slot, mut cmds) }
+        },
+        .Space => {
+            let slot = s.git_slots[s.git_sel].clone()
+            if slot.folder { s.git_toggle_folder(slot) }
+            else if !slot.header { s.git_toggle(slot) }
+        },
+        .Left => {
+            let slot = s.git_slots[s.git_sel].clone()
+            if slot.folder && slot.open { s.git_toggle_folder(slot) }
+        },
+        .Right => {
+            let slot = s.git_slots[s.git_sel].clone()
+            if slot.folder && !slot.open { s.git_toggle_folder(slot) }
+        },
+        .Char { ch: 'a' } if mods.cmd => s.git_stage_all(),
+        .Char { ch: 'A' } if mods.cmd => s.git_unstage_all(),
+        _ => {}
+    }
+}
+
+fn App.git_bring(mut s: App) {
+    let tall = s.lay(s.win).rows_h
+    let y = s.git_sel.to_f32() * ROW_H
+    if y < s.git_slide { s.git_slide = y }
+    else if y + ROW_H > s.git_slide + tall { s.git_slide = y + ROW_H - tall }
+}
+
+fn diff_row_w(pw: f32) -> f32 { std.num.max(pw - 14.0, 80.0) }
+
+fn diff_gutter(d: vena.Diff) -> f32 {
+    if d.hunk_ok() && d.hunks.len() > 0 { 22.0 } else { 0.0 }
+}
+
+fn diff_content_w(d: vena.Diff, pw: f32) -> f32 { std.num.max(diff_row_w(pw) - diff_gutter(d), 80.0) }
+
+fn diff_split_widths(d: vena.Diff, pw: f32) -> (f32, f32) {
+    let w = diff_content_w(d, pw)
+    let left = std.num.clamp(w * d.split, 40.0, std.num.max(w - 47.0, 40.0))
+    (left, std.num.max(w - left - 7.0, 40.0))
+}
+
+fn diff_side_w(d: vena.Diff, p: vena.Pane, pane: vena.DiffPane) -> f32 {
+    if d.layout == .Inline { return diff_row_w(p.w) }
+    let (left, right) = diff_split_widths(d, p.w)
+    if pane is .Left { left } else { right }
+}
+
+fn diff_text_w(d: vena.Diff, p: vena.Pane, pane: vena.DiffPane) -> f32 {
+    if d.layout == .SideBySide {
+        std.num.max(diff_side_w(d, p, pane) - vena.DIFF_NUM_W - 8.0, 10.0)
+    } else {
+        std.num.max(diff_content_w(d, p.w) - 2.0 * vena.DIFF_NUM_W - 6.0 - vena.DIFF_SIGN_W, 10.0)
+    }
+}
+
+fn diff_max_left(d: vena.Diff, p: vena.Pane, pane: vena.DiffPane) -> f32 {
+    std.num.max(d.cols.to_f32() * p.cw - diff_text_w(d, p, pane), 0.0)
+}
+
+fn diff_left_of(d: vena.Diff, pane: vena.DiffPane) -> f32 {
+    if d.layout == .Inline { return d.left }
+    if pane is .Left { d.old_left } else { d.new_left }
+}
+
+fn diff_use_pane(d: vena.Diff, p: vena.Pane, x: f32) -> vena.DiffPane {
+    if d.layout == .Inline { return .Left }
+    let (left, _) = diff_split_widths(d, p.w)
+    if x < left + 3.5 { .Left } else { .Right }
+}
+
+pub fn App.diff_scroll(mut s: App, dx: f32, dy: f32, x: f32) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    let p = s.pane()
+    let body_h = std.num.max(p.h - vena.DIFF_HEAD_H, 1.0)
+    let max_top = std.num.max(d.count(d.layout).to_f32() * vena.LINE_H - body_h, 0.0)
+    d.top = std.num.clamp(d.top + dy, 0.0, max_top)
+    if dx != 0.0 {
+        let pane = diff_use_pane(d, p, x)
+        d.active = pane
+        let max_left = diff_max_left(d, p, pane)
+        if d.layout == .Inline {
+            d.left = std.num.clamp(d.left + dx, 0.0, max_left)
+        } else if pane is .Left {
+            d.old_left = std.num.clamp(d.old_left + dx, 0.0, max_left)
+        } else {
+            d.new_left = std.num.clamp(d.new_left + dx, 0.0, max_left)
+        }
+    }
+    s.docs[s.at].diff = .Some(move d)
+}
+
+pub fn App.diff_key(mut s: App, key: ui.KeyIn) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    let p = s.pane()
+    let body_h = std.num.max(p.h - vena.DIFF_HEAD_H, 1.0)
+    let max_top = std.num.max(d.count(d.layout).to_f32() * vena.LINE_H - body_h, 0.0)
+    let pane: vena.DiffPane = if d.layout == .SideBySide { d.active } else { .Left }
+    let max_left = diff_max_left(d, p, pane)
+    match key {
+        .Up => d.top = std.num.clamp(d.top - vena.LINE_H, 0.0, max_top),
+        .Down => d.top = std.num.clamp(d.top + vena.LINE_H, 0.0, max_top),
+        .Left => {
+            if d.layout == .Inline { d.left = std.num.clamp(d.left - p.cw * 4.0, 0.0, max_left) }
+            else if pane is .Left { d.old_left = std.num.clamp(d.old_left - p.cw * 4.0, 0.0, max_left) }
+            else { d.new_left = std.num.clamp(d.new_left - p.cw * 4.0, 0.0, max_left) }
+        },
+        .Right => {
+            if d.layout == .Inline { d.left = std.num.clamp(d.left + p.cw * 4.0, 0.0, max_left) }
+            else if pane is .Left { d.old_left = std.num.clamp(d.old_left + p.cw * 4.0, 0.0, max_left) }
+            else { d.new_left = std.num.clamp(d.new_left + p.cw * 4.0, 0.0, max_left) }
+        },
+        .PageUp => d.top = std.num.clamp(d.top - body_h, 0.0, max_top),
+        .PageDown => d.top = std.num.clamp(d.top + body_h, 0.0, max_top),
+        .Home => d.top = 0.0,
+        .End => d.top = max_top,
+        _ => {}
+    }
+    s.docs[s.at].diff = .Some(move d)
+}
+
+pub fn App.diff_change(mut s: App, step: vena.DiffStep) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    let p = s.pane()
+    let body_h = std.num.max(p.h - vena.DIFF_HEAD_H, 1.0)
+    let max_top = std.num.max(d.count(d.layout).to_f32() * vena.LINE_H - body_h, 0.0)
+    if d.has_changes() {
+        let here = (d.top / vena.LINE_H).to_u64()
+        let row = d.next_change(d.layout, step, here)
+        d.top = std.num.clamp(row.to_f32() * vena.LINE_H - body_h * 0.5, 0.0, max_top)
+    }
+    s.docs[s.at].diff = .Some(move d)
+}
+
+pub fn App.diff_mode(mut s: App, layout: vena.DiffLayout) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    if d.layout != layout {
+        d.layout = layout
+        d.top = 0.0
+        d.left = 0.0
+        d.old_left = 0.0
+        d.new_left = 0.0
+        d.active = .Left
+    }
+    s.docs[s.at].diff = .Some(move d)
+}
+
+pub fn App.diff_grip(mut s: App, on: bool) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    if on && !d.grip { d.split0 = d.split }
+    if !on { d.hot = false }
+    d.grip = on
+    s.pointer = if on { .ResizeEW } else { .Default }
+    s.docs[s.at].diff = .Some(move d)
+}
+
+pub fn App.diff_drag(mut s: App, dx: f32) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    if d.grip {
+        let p = s.pane()
+        let w = diff_row_w(p.w)
+        d.split = std.num.clamp(d.split0 + dx / std.num.max(w, 1.0), 0.12, 0.88)
+        d.old_left = std.num.clamp(d.old_left, 0.0, diff_max_left(d, p, .Left))
+        d.new_left = std.num.clamp(d.new_left, 0.0, diff_max_left(d, p, .Right))
+    }
+    s.docs[s.at].diff = .Some(move d)
+}
+
+pub fn App.diff_scroll_to(mut s: App, ratio: f32, pane: vena.DiffPane) {
+    if s.at >= s.docs.len() { return }
+    let .Some(d) = std.mem.replace(mut s.docs[s.at].diff, .None) else { return }
+    let p = s.pane()
+    let at = std.num.clamp(ratio, 0.0, 1.0) * diff_max_left(d, p, pane)
+    d.active = pane
+    if d.layout == .Inline { d.left = at }
+    else if pane is .Left { d.old_left = at }
+    else { d.new_left = at }
+    s.docs[s.at].diff = .Some(move d)
+}

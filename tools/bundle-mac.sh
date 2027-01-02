@@ -100,6 +100,17 @@ chmod 755 "$STAGE" "$STAGE/Contents" "$STAGE/Contents/MacOS" || die "cannot set 
 cp "$BIN" "$STAGE/Contents/MacOS/Vena" || die "failed to copy binary: $BIN"
 chmod 755 "$STAGE/Contents/MacOS/Vena" || die "cannot set executable permissions"
 
+FONT_SRC=$REPO_ROOT/assets/fonts
+FONT_DST=$STAGE/Contents/Resources/Fonts
+mkdir -p "$FONT_DST" || die "cannot create font directory: $FONT_DST"
+for font in OpenMono-Regular.ttf OpenMono-Medium.ttf OpenMono-SemiBold.ttf OpenMono-Bold.ttf OFL.txt; do
+    if [ ! -f "$FONT_SRC/$font" ]; then
+        die "font asset missing: $FONT_SRC/$font"
+    fi
+    cp "$FONT_SRC/$font" "$FONT_DST/$font" || die "failed to copy font asset: $font"
+    chmod 644 "$FONT_DST/$font" || die "cannot set font permissions: $font"
+done
+
 cat > "$STAGE/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

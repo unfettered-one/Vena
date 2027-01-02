@@ -8,12 +8,15 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             v.space()
             mark(mut v, l, "files", "Files", "folder", s.side is .Files, .Show(.Files))
             mark(mut v, l, "search", "Search in folder", "magnifyingglass", s.side is .Search, .Show(.Search))
+            mark(mut v, l, "source", "Source Control", "arrow.triangle.branch", s.side is .Source, .Show(.Source))
             mark(mut v, l, "problems", "Problems", "exclamationmark.triangle", s.side is .Problems, .Show(.Problems))
             mark(mut v, l, "hide", "Hide the sidebar", "sidebar.left", false, .Do(.ToggleSide))
         }
         let head = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } })
         v.row("head", ui.Box { h: .Fixed(HEAD_H), gap: 1.0, align: .Center, style: head }) { mut v =>
-            let name = if s.side is .Problems { if s.places is .Some(places) { places.title.clone() } else { s.problem_count.clone() } } else { vena.base(s.folder) }
+            let name = if s.side is .Problems { if s.places is .Some(places) { places.title.clone() } else { s.problem_count.clone() } }
+                else if s.side is .Source { if s.branch.is_empty() { "Source Control" } else { s.branch.clone() } }
+                else { vena.base(s.folder) }
             v.text_box("name", name, .Fill, .Fixed(17.0), words(mut v, l.soft, 12.5, ui.FACE_SEMIBOLD))
             if s.side is .Problems && s.places is .Some(_) {
                 mark(mut v, l, "back", "Back to Problems", "chevron.left", false, .BackToProblems)
@@ -23,8 +26,11 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
                 mark(mut v, l, "folder", "New folder", "folder.badge.plus", false, .Do(.NewFolder))
                 mark(mut v, l, "fold", "Close all folders", "arrow.down.right.and.arrow.up.left", false, .Do(.CollapseAll))
             }
+            if s.side is .Source {
+                mark(mut v, l, "refresh", "Refresh", "arrow.clockwise", false, .GitRefresh)
+            }
         }
-        if s.side is .Search { seeker(s, mut v) }
+        if s.side is .Search { seeker(s, mut v) } else if s.side is .Source { git_form(s, mut v) }
         rows(s, mut v, lay)
         if s.side is .Files {
             v.row("sift", ui.Box { h: .Fixed(SIFT_H), align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
@@ -37,7 +43,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
 /// One pointer handler covers the list, so a file drag can cross rows.
 priv fn rows(s: App, mut v: ui.View<Msg>, lay: Lay) {
     let count = s.row_count()
-    let top = match s.side { .Files => s.slide, .Search => s.slid, .Problems => s.problem_top }
+    let top = match s.side { .Files => s.slide, .Search => s.slid, .Problems => s.problem_top, .Source => s.git_slide }
     v.stack("rows", ui.Box { h: .Fixed(lay.rows_h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let first = std.num.min((top / ROW_H).to_u64(), count)
         let end = std.num.min(first + (lay.rows_h / ROW_H).to_u64() + 2, count)
@@ -49,12 +55,18 @@ priv fn rows(s: App, mut v: ui.View<Msg>, lay: Lay) {
                     .Files => match s.row(i) { .Make => maker(s, mut v), .Node(k) => node(s, mut v, i, k) }
                     .Search => hit(s, mut v, i)
                     .Problems => problem_hit(s, mut v, i)
+                    .Source => source_row(s, mut v, i)
                 }
+            }
+        }
+        if s.side is .Source && count == 0 {
+            v.col("none", ui.Box { h: .Fixed(90.0), align: .Center, justify: .Center }) { mut v =>
+                v.text("t", if s.git_root.is_empty() { "Not a Git folder" } else { "No changes" }, words(mut v, s.look.quiet, 12.0, ui.FACE_REGULAR))
             }
         }
     }
     let typed: Option<u64> = if s.files.making is .Some(m) { if m.old.is_empty() { s.make_row() } else { s.tree.find(m.old) } } else { .None }
-    let (side, over, held) = (s.side, s.files.over, s.files.carry is .Some(_))
+    let (side, over, held) = (s.side, if s.side is .Source { s.git_over } else { s.files.over }, s.files.carry is .Some(_))
     v.on_input({ move e => rows_input(move e, side, top, count, typed, over, held) })
 }
 
@@ -72,15 +84,16 @@ priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, type
         (.Files, .Move) if held => .Send(.TreeMove { i, x, y })
         (_, .Move) => {
             let now: Option<u64> = if i < count { .Some(i) } else { .None }
-            if now == over { .Pass } else { .Send(.Over(now)) }
+            if now == over { .Pass } else if side is .Source { .Send(.GitOver(now)) } else { .Send(.Over(now)) }
         }
-        (_, .Leave) => .Send(.Over(.None))
+        (_, .Leave) => if side is .Source { .Send(.GitOver(.None)) } else { .Send(.Over(.None)) }
         (.Files, .Up { button: .Left }) if held => .Send(.TreeUp { copy: if vena.MAC { e.mods.opt } else { e.mods.ctrl } })
         (.Files, .Cancel) => .Send(.TreeStop)
         (.Files, .Focus) => .Send(.TreeFocus(true))
         (.Files, .Blur) => .Send(.TreeFocus(false))
         (.Files, .Key { key, .. }) if tree_takes(key, e.mods) => .Send(.TreeKey(key, e.mods))
         (.Files, .Text { text }) => .Send(.TreeLetter(text.clone()))
+        (.Source, .Key { key, .. }) => .Send(.GitKey(key, e.mods))
         _ => .Pass
     }
 }

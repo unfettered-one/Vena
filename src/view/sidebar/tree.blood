@@ -78,7 +78,7 @@ priv fn name_field(s: App, mut v: ui.View<Msg>, depth: u64, folder: bool, m: Mak
         chevron(mut v, l, folder, false)
         if folder { v.system_symbol("icon", "folder.fill", 17.0, 12.5, 1u8, .Color { color: l.accent }) } else { icon(mut v, l, m.text) }
         let st = v.style(ui.Style {
-            font: ui.Font.sized(13.0, ui.FACE_REGULAR), bg: .Some(l.back), color: .Some(if m.text.is_empty() { l.quiet } else { l.ink })
+            font: app_font(13.0, ui.FACE_REGULAR), bg: .Some(l.back), color: .Some(if m.text.is_empty() { l.quiet } else { l.ink })
             caret_ink: .Some(l.accent), border: .Some(l.accent), border_w: 1.5, radius: 5.0, pad: ui.Insets.xy(5.0, 0.0)
         })
         v.field("name", if folder { "Folder name" } else { "File name" }, m.text, ui.FieldSpec { h: .Fixed(22.0), style: st }, { move t => Msg.Make(move t) })
@@ -103,7 +103,7 @@ priv fn ghost(mut v: ui.View<Msg>, l: Look, c: Carry) {
     v.stack("ghost", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         placed(mut v, "at", c.x + 12.0, c.y + 6.0) { mut v =>
             v.row("card", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: v.style(ui.Style { bg: .Some(l.accent), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3 }) }) { mut v =>
-                v.text("name", if c.paths.len() == 1 { vena.base(c.paths[0]) } else { "${c.paths.len()} items" }, words(mut v, rgb(0xffffff), 12.0, ui.FACE_MEDIUM))
+                v.text("name", if c.paths.len() == 1 { vena.base(c.paths[0]) } else { "${c.paths.len()} items" }, words(mut v, accent_ink(l.accent), 12.0, ui.FACE_MEDIUM))
             }
         }
     }

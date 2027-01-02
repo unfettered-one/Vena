@@ -2,7 +2,7 @@
 namespace vena.app
 
 test "one click looks at a file and the next look takes its tab" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.click_row("/work/plan.txt")
         assert t.app.docs.len() == 1 && t.app.docs[0].glance
@@ -17,7 +17,7 @@ test "one click looks at a file and the next look takes its tab" {
 }
 
 test "a click opens and shuts a folder" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         let shut = t.app.tree.nodes.len()
         t.click_row("/work/src")
@@ -28,7 +28,7 @@ test "a click opens and shuts a folder" {
 }
 
 test "a new file goes in the picked folder, with the folders in its name, and opens" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.click_row("/work/src")
         t.tell(.Do(.MakeFile))
@@ -44,7 +44,7 @@ test "a new file goes in the picked folder, with the folders in its name, and op
 }
 
 test "a new folder can be made, and a name that is taken changes nothing" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.tell(.Do(.NewFolder))
         t.write("assets")
@@ -59,7 +59,7 @@ test "a new folder can be made, and a name that is taken changes nothing" {
 }
 
 test "Escape leaves a name that is being typed" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.tell(.Do(.MakeFile))
         t.write("never.txt")
@@ -69,7 +69,7 @@ test "Escape leaves a name that is being typed" {
 }
 
 test "a name can't lead out of the folder" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.tell(.Do(.MakeFile))
         t.write("../../escaped.txt")
@@ -79,7 +79,7 @@ test "a name can't lead out of the folder" {
 }
 
 test "a renamed file keeps its open tab and its unsaved text" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.write("new ")
@@ -96,7 +96,7 @@ test "a renamed file keeps its open tab and its unsaved text" {
 }
 
 test "dragging moves a file into a folder, and undo brings it back" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.drag("/work/zed.txt", "/work/docs")
         assert on_disk("/work/docs/zed.txt")? == "last\n" && !vena.there("/work/zed.txt") && t.app.docs.is_empty()
@@ -106,7 +106,7 @@ test "dragging moves a file into a folder, and undo brings it back" {
 }
 
 test "a folder can't be dropped into itself" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.app.put(["/work/src"], "/work/src", false)
         t.app.put(["/work/src"], "/work/src/lib", false)
@@ -115,7 +115,7 @@ test "a folder can't be dropped into itself" {
 }
 
 test "copying a folder copies all of it, beside the one that is there" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.app.pick_only("/work/src")
         t.tell(.Do(.CopyFile))
@@ -130,7 +130,7 @@ test "copying a folder copies all of it, beside the one that is there" {
 }
 
 test "the Trash takes the files, shuts their tabs, and gives them back" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.app.pick_only("/work/plan.txt")
@@ -146,7 +146,7 @@ test "the Trash takes the files, shuts their tabs, and gives them back" {
 }
 
 test "a file with unsaved text keeps its tab when it goes to the Trash" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.edit("/work/plan.txt")
         t.write("x")
@@ -156,7 +156,7 @@ test "a file with unsaved text keeps its tab when it goes to the Trash" {
 }
 
 test "the arrow keys walk the tree, and a letter jumps" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.event(.Focus { id: rows_id() })
         t.press(.Down)
@@ -174,7 +174,7 @@ test "the arrow keys walk the tree, and a letter jumps" {
 }
 
 test "the filter finds a file in a shut folder, and Escape brings the tree back" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         t.event(.Focus { id: sift_id() })
         t.write("deep")
@@ -187,7 +187,7 @@ test "the filter finds a file in a shut folder, and Escape brings the tree back"
 }
 
 test "a menu picks its row, takes the keyboard, and Escape shuts it" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         let last = t.app.row_count() - 1
         t.tell(.TreeMenu { i: last, x: 150.0, y: 300.0 })

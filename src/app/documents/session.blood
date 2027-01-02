@@ -5,7 +5,7 @@ pub fn App.session(s: App) -> vena.Session {
     let files: Vec<vena.OpenFile> = []
     let active: u64 = 0
     for i in 0..s.docs.len() {
-        if s.docs[i].path.is_empty() { continue }
+        if s.docs[i].path.is_empty() || s.docs[i].diff is .Some(_) { continue }
         if i == s.at { active = files.len() }
         files.push(vena.OpenFile { path: s.docs[i].path.clone(), caret: s.docs[i].code.caret, top: s.docs[i].code.top.to_f64() })
     }

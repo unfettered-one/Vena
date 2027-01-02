@@ -86,6 +86,13 @@ fn App.next_problem(mut s: App) {
 /// Takes what git said, and marks the folders above a changed file too.
 pub fn App.tint(mut s: App, g: vena.Git) {
     s.branch = g.branch.clone()
+    s.git_root = g.root.clone()
+    s.git_ahead = g.ahead
+    s.git_behind = g.behind
+    s.git_files = g.files.clone()
+    s.git_slots = git_slots_for(s.git_files, s.git_shut)
+    if s.git_sel >= s.git_slots.len() || s.git_slots[s.git_sel].header { s.git_sel = git_first_file(s.git_slots) }
+    if s.git_over is .Some(i) && i >= s.git_slots.len() { s.git_over = .None }
     s.marks = Map.new()
     g.marks.for_each { name, mark =>
         let path = vena.join(g.root, name.replace("/", if std.os.target() is .Windows { "\\" } else { "/" }))

@@ -6,6 +6,7 @@ const STATUS_H: f32 = 26.0
 const ROW_H: f32 = 26.0
 const HEAD_H: f32 = 32.0
 const SIFT_H: f32 = 44.0
+const GIT_FORM_H: f32 = 46.0
 const SEEK_H: f32 = 64.0
 const DOCK_BAR_H: f32 = 38.0
 const FIND_ROW_H: f32 = 28.0
@@ -33,7 +34,7 @@ pub fn App.lay(s: App, size: ui.Size) -> Lay {
         side_w
         main_w: std.num.max(size.w - side_w, 100.0)
         code_h: std.num.max(size.h - BAR_H - under - find, 40.0)
-        rows_h: std.num.max(size.h - BAR_H - HEAD_H - (match s.side { .Search => SEEK_H, .Files => SIFT_H, .Problems => 0.0 }), 40.0)
+        rows_h: std.num.max(size.h - BAR_H - HEAD_H - (match s.side { .Search => SEEK_H, .Files => SIFT_H, .Problems => 0.0, .Source => GIT_FORM_H }), 40.0)
     }
 }
 
@@ -61,5 +62,7 @@ fn sift_id() -> ui.Id { side_id().child("sift").child("text") }
 fn rows_id() -> ui.Id { side_id().child("rows") }
 
 fn make_id() -> ui.Id { rows_id().child("list").child("make").child("name") }
+
+fn git_message_id() -> ui.Id { side_id().child("git").child("message") }
 
 fn query_id() -> ui.Id { ui.key("root").child("list").child("card").child("search").child("query") }

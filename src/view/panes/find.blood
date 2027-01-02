@@ -12,7 +12,7 @@ priv const FIND_COUNT_W: f32 = 78.0
 
 priv fn find_field_look(mut v: ui.View<Msg>, l: Look, empty: bool, id: ui.Id) -> ui.FieldSpec {
     let st = v.style(ui.Style {
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR), bg: .Some(l.lit), color: .Some(if empty { l.quiet } else { l.ink })
+        font: app_font(12.5, ui.FACE_REGULAR), bg: .Some(l.lit), color: .Some(if empty { l.quiet } else { l.ink })
         caret_ink: .Some(l.accent), border: .Some(l.edge), border_w: 1.0, radius: 8.0, focus_for: id
     })
     ui.FieldSpec { h: .Fixed(FIND_ROW_H), style: st }
@@ -40,7 +40,7 @@ priv fn find_icon(mut v: ui.View<Msg>, l: Look, key: str, label: str, symbol: st
 /// A small button for the replace row, dimmed and inert when there is nothing to replace.
 priv fn find_button(mut v: ui.View<Msg>, l: Look, key: str, label: str, ready: bool, move msg: Msg) {
     let st = v.style(ui.Style {
-        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
+        font: ui.Font { align: .Center, ..app_font(11.5, ui.FACE_MEDIUM) }
         bg: .Some(if ready { l.lit } else { ui.Color.clear() })
         hover_bg: if ready { .Some(l.edge) } else { .None }
         pressed_bg: if ready { .Some(l.edge) } else { .None }
@@ -66,7 +66,7 @@ priv fn find_button(mut v: ui.View<Msg>, l: Look, key: str, label: str, ready: b
 /// The match count, in a slot that never changes width.
 priv fn find_count(mut v: ui.View<Msg>, l: Look, n: u64, text: str) {
     let ink = if !text.is_empty() && n == 0 { l.warn } else { l.quiet }
-    let st = v.style(ui.Style { color: .Some(ink), font: ui.Font { tabular_digits: true, ..ui.Font.sized(11.5, ui.FACE_REGULAR) } })
+    let st = v.style(ui.Style { color: .Some(ink), font: ui.Font { tabular_digits: true, ..app_font(11.5, ui.FACE_REGULAR) } })
     v.text_box("count", text, .Fixed(FIND_COUNT_W), .Fixed(18.0), st)
 }
 
@@ -77,8 +77,8 @@ priv fn finder(s: App, mut v: ui.View<Msg>, lay: Lay) {
     let fw = std.num.max(bw - FIND_SIDE_W, 88.0)
     let n = s.find.spans.len()
     let ready = !s.find.needle.is_empty() && n > 0
-    let count = if s.find.needle.is_empty() { "" } else if n == 0 { "Nothing found" } else { "${s.find.at + 1} of $n" }
-    let root = v.style(ui.Style { bg: .Some(l.back), clip_children: true })
+    let count = if s.find.needle.is_empty() { "" } else if n == 0 { "No matches" } else { "${s.find.at + 1} of $n" }
+    let root = v.style(ui.Style { bg: .Some(l.chrome), clip_children: true })
     v.col("find", ui.Box { h: .Fixed(FIND_H), style: root }) { mut v =>
         let bar = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: FIND_PAD_Y, right: 12.0, bottom: FIND_PAD_Y } })
         v.row("bar", ui.Box { h: .Fixed(FIND_H - FIND_LINE_H), align: .Center, justify: .Center, style: bar }) { mut v =>

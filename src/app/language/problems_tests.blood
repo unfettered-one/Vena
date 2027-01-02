@@ -4,7 +4,7 @@ priv fn diagnostic(path: str, row: u64, col: u64, level: vena.Level) -> vena.Pro
     vena.Problem { path: path.clone(), row, col, end_row: row, end_col: col + 1, level, text: "First line\nSecond line" }
 }
 
-priv fn Stage.click_problem(mut t: Stage, i: u64) needs { std.sys.Fs } {
+priv fn Stage.click_problem(mut t: Stage, i: u64) needs { std.sys.Fs, std.sys.Process } {
     t.click(120.0, BAR_H + HEAD_H + (i.to_f32() + 0.5) * ROW_H - t.app.problem_top)
 }
 
@@ -19,7 +19,7 @@ priv fn Stage.text_is(t: Stage, id: ui.Id, expected: str) -> bool {
 }
 
 test "the Problems tab orders diagnostics and opens the clicked position" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         let plan = "/work/plan.txt"
         let source = "/work/src/app.ts"
@@ -47,7 +47,7 @@ test "the Problems tab orders diagnostics and opens the clicked position" {
 }
 
 test "the Problems tab breaks ties by row and column" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         let path = "/work/plan.txt"
         t.app.hear(.Problems { path, list: [diagnostic(path, 1, 0, .Error), diagnostic(path, 0, 2, .Error), diagnostic(path, 0, 1, .Error)] })
@@ -62,7 +62,7 @@ test "the Problems tab breaks ties by row and column" {
 }
 
 test "places use the Problems tab and Back restores diagnostics" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         let path = "/work/plan.txt"
         t.edit(path)

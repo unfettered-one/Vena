@@ -1,0 +1,67 @@
+namespace vena
+
+test "diff builds side-by-side and inline rows" {
+    let d = Diff.of(DiffSpec { key: "k", title: "a.txt", old_text: "one\ntwo\nthree\n", new_text: "one\nTWO\nthree\n", old_label: "Index", new_label: "Working Tree" })
+    assert d.added == 1 && d.removed == 1
+    assert d.rows.len() == 3 && d.inline.len() == 4
+    assert d.old_line(1) == "two" && d.new_line(1) == "TWO"
+    assert d.rows[1].change && d.rows[1].old.tone == .Removed && d.rows[1].new.tone == .Added
+    assert !d.rows[0].change && !d.rows[2].change
+    assert d.inline[1].old.tone == .Removed && !d.inline[1].new.present
+    assert d.inline[2].new.tone == .Added && !d.inline[2].old.present
+    assert d.next_change(.SideBySide, .Next, 0) == 1
+    assert d.next_change(.Inline, .Next, 0) == 1
+}
+
+test "diff handles added, removed, and empty files" {
+    let added = Diff.of(DiffSpec { key: "k", title: "new.txt", old_text: "", new_text: "a\nb\n", old_label: "Empty", new_label: "Working Tree" })
+    assert added.added == 2 && added.removed == 0
+    assert added.rows.len() == 2 && !added.rows[0].old.present && added.rows[0].new.present
+    assert added.rows[1].new.line == 1
+    let removed = Diff.of(DiffSpec { key: "k", title: "old.txt", old_text: "a\n", new_text: "", old_label: "HEAD", new_label: "Empty" })
+    assert removed.removed == 1 && removed.rows[0].old.present && !removed.rows[0].new.present
+    let same = Diff.of(DiffSpec { key: "k", title: "same.txt", old_text: "a\n", new_text: "a\n", old_label: "Index", new_label: "Working Tree" })
+    assert !same.has_changes() && same.rows.len() == 1
+    assert same.next_change(.SideBySide, .Next, 0) == 0
+}
+
+test "diff hunks map rows and revert one block" {
+    let d = Diff.of(DiffSpec {
+        key: "k", title: "a.txt", old_text: "a\nb\nc\nd\n", new_text: "a\nB\nc\nD\ne\n",
+        old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    assert d.hunk_ok() && d.hunks.len() == 2
+    assert d.hunk_at(.SideBySide, 1) is .Some(0) && d.hunk_at(.SideBySide, 3) is .Some(1)
+    assert d.hunk_at(.Inline, 1) is .Some(0) && d.hunk_at(.Inline, 4) is .Some(1)
+    if d.revert_hunk(0) is .Some(first) { assert first == "a\nb\nc\nD\ne\n" } else { assert false }
+    if d.revert_hunk(1) is .Some(second) { assert second == "a\nB\nc\nd\n" } else { assert false }
+    let ins = Diff.of(DiffSpec {
+        key: "k", title: "b.txt", old_text: "a\n", new_text: "x\na\n",
+        old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    if ins.revert_hunk(0) is .Some(gone) { assert gone == "a\n" } else { assert false }
+    let del = Diff.of(DiffSpec {
+        key: "k", title: "c.txt", old_text: "a\nb\nc\n", new_text: "a\nc\n",
+        old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    if del.revert_hunk(0) is .Some(back) { assert back == "a\nb\nc\n" } else { assert false }
+    let staged = Diff.of(DiffSpec {
+        key: "k", title: "a.txt", old_text: "a\nb\n", new_text: "a\nB\n",
+        old_label: "HEAD", new_label: "Index", kind: .Staged,
+    })
+    assert !staged.hunk_ok() && staged.revert_hunk(0) is .None
+    let untracked = Diff.of(DiffSpec {
+        key: "k", title: "n.txt", old_text: "", new_text: "a\n",
+        old_label: "Empty", new_label: "Working Tree", kind: .Working, untracked: true,
+    })
+    assert !untracked.hunk_ok() && untracked.revert_hunk(0) is .None
+}
+
+test "diff normalizes CRLF and finds wrapped changes" {
+    let d = Diff.of(DiffSpec { key: "k", title: "crlf.txt", old_text: "a\r\nb\r\n", new_text: "a\nB\nC\n", old_label: "Index", new_label: "Working Tree" })
+    assert d.old_line(0) == "a" && d.old_line(1) == "b"
+    assert d.new_line(1) == "B" && d.new_line(2) == "C"
+    assert d.added == 2 && d.removed == 1
+    assert d.next_change(.SideBySide, .Next, 1) == 1
+    assert d.next_change(.SideBySide, .Previous, 0) == 1
+}

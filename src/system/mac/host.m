@@ -88,3 +88,11 @@ uint64_t vena_mac_trash(const uint8_t *path, uint64_t len, uint8_t *out, uint64_
     memcpy(out, bytes.bytes, bytes.length);
     return bytes.length;
 }
+
+// The bundle's Resources folder, where the app ships its fonts, wherever the process was started from. Gives its length, or 0.
+uint64_t vena_mac_resource_dir(uint8_t *out, uint64_t room) {
+    NSData *bytes = [NSBundle.mainBundle.resourcePath dataUsingEncoding:NSUTF8StringEncoding];
+    if (!bytes || bytes.length > room) return 0;
+    memcpy(out, bytes.bytes, bytes.length);
+    return bytes.length;
+}

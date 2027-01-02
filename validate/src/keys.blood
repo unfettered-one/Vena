@@ -19,6 +19,7 @@ const CMD: u64 = 0x100000
 
 const KEY_F: u16 = 3
 const KEY_Z: u16 = 6
+const KEY_W: u16 = 13
 const KEY_Q: u16 = 12
 const KEY_P: u16 = 35
 const KEY_J: u16 = 38
@@ -41,7 +42,7 @@ fn press(pid: u64, code: u16, flags: u64 = 0) needs { MacKeys, std.sys.Clock } {
 }
 
 /// The text must be ASCII.
-fn types(pid: u64, text: str) needs { MacKeys, std.sys.Clock } {
+fn types(pid: u64, text: str, pause: i64 = 6) needs { MacKeys, std.sys.Clock } {
     for i in 0..text.len() {
         for down in [true, false] {
             let .Some(e) = MacKeys.event(.None, 0, down) else { return }
@@ -50,7 +51,7 @@ fn types(pid: u64, text: str) needs { MacKeys, std.sys.Clock } {
             MacKeys.text(e, 1, units)
             MacKeys.post(pid.to_i32(), e)
             MacKeys.release(e)
-            std.sys.Clock.sleep(std.time.millis(6))
+            std.sys.Clock.sleep(std.time.millis(pause))
         }
     }
     std.sys.Clock.sleep(std.time.millis(120))

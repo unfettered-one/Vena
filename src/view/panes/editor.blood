@@ -135,7 +135,7 @@ priv fn hints(s: App, mut v: ui.View<Msg>, c: vena.Code, h: Hints, p: vena.Pane,
         v.spacer("y", .Fixed(1.0), .Fixed(std.num.max(top, 0.0)))
         v.row("x", ui.Box { h: .Fixed(tall) }) { mut v =>
             v.spacer("s", .Fixed(x), .Fill)
-            let look = v.style(ui.Style { bg: .Some(s.look.raised), border: .Some(s.look.lit), border_w: 1.0, radius: 7.0, pad: ui.Insets.all(4.0), clip_children: true })
+            let look = v.style(ui.Style { bg: .Some(s.look.raised), border: .Some(s.look.edge), border_w: 1.0, radius: 9.0, pad: ui.Insets.all(4.0), clip_children: true })
             v.col("box", ui.Box { w: .Fixed(420.0), h: .Fill, style: look }) { mut v =>
                 let first = std.num.min(std.num.max(h.mark, 4) - 4, h.shown.len() - n)
                 for i in first..first + n {

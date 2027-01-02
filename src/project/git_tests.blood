@@ -67,9 +67,86 @@ test "asking from a subfolder returns the real root and root-relative status" {
         assert std.path.normalize(g.root) == std.path.normalize(root) && g.branch == "vena-test"
         assert g.marks.len() == 2
         assert g.marks.lookup("staged.txt") is .Some(.Added)
-        assert g.marks.lookup("sub/") is .Some(.Untracked)
+        assert g.marks.lookup("sub/new file.txt") is .Some(.Untracked)
+        assert g.marks.lookup("sub/") is .None
         assert git_fixture_read(temp.path())? is .None
         let abandoned = GitAsk.start(root)?
         GitAsk.drop(move abandoned)
+    }
+}
+
+test "status records staged and unstaged changes, renames, and conflicts" {
+    let out = "# branch.head main\0"
+    out.push("1 MM N... 100644 100644 100644 abc abc both\0")
+    out.push("1 .M N... 100644 100644 100644 abc abc work\0")
+    out.push("1 A. N... 000000 100644 100644 000 abc added\0")
+    out.push("2 R. N... 100644 100644 100644 abc abc R100 new name\0old name\0")
+    out.push("? untracked\0u UU N... 000000 100644 100644 100644 000 abc abc conflict\0")
+    let g = git_parse_bytes(out)
+    assert g.files.len() == 6
+    let both = g.files[0]
+    assert both.path == "both" && both.staged() && both.unstaged()
+    assert both.index == 'M' && both.work == 'M'
+    let work = g.files[1]
+    assert work.path == "work" && !work.staged() && work.unstaged()
+    let added = g.files[2]
+    assert added.path == "added" && added.staged() && !added.unstaged()
+    let renamed = g.files[3]
+    assert renamed.path == "new name" && renamed.old == "old name" && renamed.staged()
+    assert g.files[4].untracked && !g.files[4].staged() && g.files[4].unstaged()
+    assert g.files[5].conflict && !g.files[5].staged() && g.files[5].unstaged()
+    assert g.marks.lookup("new name") is .Some(.Changed)
+    assert g.marks.lookup("old name") is .None
+}
+
+test "discarding restores a tracked file and removes an untracked one" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-git-discard")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        std.sys.Fs.make_dir_all(root)?
+        git_fixture_run(root, ["git", "init", "--template=", "-b", "main"])?
+        git_fixture_run(root, ["git", "config", "user.name", "Vena Tests"])?
+        git_fixture_run(root, ["git", "config", "user.email", "vena@example.com"])?
+        git_fixture_run(root, ["git", "config", "commit.gpgsign", "false"])?
+        std.sys.write_text(std.path.join(root, "a.txt"), "one\n")?
+        assert git_add(root, ["a.txt"]) is .None
+        assert git_commit(root, "first") is .None
+        std.sys.write_text(std.path.join(root, "a.txt"), "two\n")?
+        std.sys.write_text(std.path.join(root, "new.txt"), "new\n")?
+        assert git_discard(root, "a.txt", false) is .None
+        assert std.sys.Fs.read_text(std.path.join(root, "a.txt"))? == "one\n"
+        assert git_discard(root, "new.txt", true) is .None
+        assert !std.sys.Fs.exists(std.path.join(root, "new.txt"))?
+    }
+}
+
+test "git stages, unstages, commits, and reads blobs" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-git-actions")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        std.sys.Fs.make_dir_all(root)?
+        git_fixture_run(root, ["git", "init", "--template=", "-b", "main"])?
+        git_fixture_run(root, ["git", "config", "user.name", "Vena Tests"])?
+        git_fixture_run(root, ["git", "config", "user.email", "vena@example.com"])?
+        git_fixture_run(root, ["git", "config", "commit.gpgsign", "false"])?
+        std.sys.write_text(std.path.join(root, "a.txt"), "one\n")?
+        assert git_add(root, ["a.txt"]) is .None
+        let .Some(staged) = git_fixture_read(root)? else { assert false; return }
+        assert staged.files.len() == 1 && staged.files[0].staged()
+        assert git_commit(root, "first") is .None
+        assert git_blob(root, "HEAD:a.txt") == .Some("one\n")
+        std.sys.write_text(std.path.join(root, "a.txt"), "two\n")?
+        assert git_add(root, ["a.txt"]) is .None
+        assert git_blob(root, ":a.txt") == .Some("two\n")
+        assert git_unstage(root, ["a.txt"]) is .None
+        assert git_blob(root, ":a.txt") == .Some("one\n")
+        std.sys.write_text(std.path.join(root, "b.txt"), "new\n")?
+        assert git_add(root, ["b.txt"]) is .None
+        assert git_unstage(root, ["b.txt"]) is .None
+        let .Some(rest) = git_fixture_read(root)? else { assert false; return }
+        assert rest.files.len() == 2
+        for f in rest.files { assert !f.staged() && f.unstaged() }
     }
 }
