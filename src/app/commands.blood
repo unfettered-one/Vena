@@ -88,6 +88,11 @@ pub fn App.drop_term(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     if s.terms.is_empty() { s.term_on = false; cmds.focus(code_id()) } else { cmds.focus(term_id()) }
 }
 
+/// The message for Find from the menu: the filter when the file tree or its filter has the keyboard, else the find bar.
+pub fn App.find_msg(s: App, focus: ui.Id) -> Msg {
+    if s.keys_open() && s.side_on && s.side is .Files && (focus == sift_id() || focus == rows_id()) { .FilterFocus } else { .Do(.Find) }
+}
+
 fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     match c {
         .OpenFolder => s.ask = .Some(.Folder)
@@ -106,7 +111,6 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
         .Redo => s.act(.Redo)
         .Comment => s.act(.Comment)
         .Find => {
-            if s.side_on && s.side is .Files && s.files.focused { cmds.focus(sift_id()); return }
             if s.at >= s.docs.len() { return }
             let picked = s.docs[s.at].code.selected()
             if !picked.is_empty() && picked.len() < 200 && !picked.contains("\n") { s.find.needle = move picked }
