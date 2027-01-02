@@ -110,6 +110,11 @@ fn keys_text(keys: str) -> str {
 
 /// A small button with a symbol on it.
 fn mark(mut v: ui.View<Msg>, l: Look, key: str, label: str, symbol: str, on: bool, move msg: Msg) {
+    mark_dot(mut v, l, key, label, symbol, on, .None, move msg)
+}
+
+/// A small button with a symbol on it, and a dot at its top right when `dot` is set.
+fn mark_dot(mut v: ui.View<Msg>, l: Look, key: str, label: str, symbol: str, on: bool, dot: Option<ui.Color>, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed(28.0), h: .Fixed(26.0) }) { mut v =>
         let look = v.style(ui.Style { bg: .Some(if on { l.edge } else { ui.Color.clear() }), hover_bg: .Some(l.lit), pressed_bg: .Some(l.edge), radius: 6.0 })
         v.button_box("action", "", .Fill, .Fill, look, move msg)
@@ -117,6 +122,11 @@ fn mark(mut v: ui.View<Msg>, l: Look, key: str, label: str, symbol: str, on: boo
         v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             v.system_symbol("s", symbol, 28.0, 13.5, 1u8, .Color { color: if on { l.ink } else { l.quiet } })
+        }
+        if dot is .Some(c) {
+            placed(mut v, "dot", 19.0, 1.0) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(c), border: .Some(l.side), border_w: 1.0, radius: 4.0 }) })
+            }
         }
     }
 }

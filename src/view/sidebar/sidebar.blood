@@ -8,7 +8,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             v.space()
             mark(mut v, l, "files", "Files", "folder", s.side is .Files, .Show(.Files))
             mark(mut v, l, "search", "Search in folder", "magnifyingglass", s.side is .Search, .Show(.Search))
-            mark(mut v, l, "source", "Source Control", "arrow.triangle.branch", s.side is .Source, .Show(.Source))
+            mark_dot(mut v, l, "source", "Source Control", "arrow.triangle.branch", s.side is .Source, source_dot(s, l), .Show(.Source))
             mark(mut v, l, "problems", "Problems", "exclamationmark.triangle", s.side is .Problems, .Show(.Problems))
             mark(mut v, l, "hide", "Hide the sidebar", "sidebar.left", false, .Do(.ToggleSide))
         }
@@ -47,6 +47,12 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             }
         }
     }
+}
+
+/// The dot on the Source Control icon: red when a file conflicts, amber when anything else changed.
+priv fn source_dot(s: App, l: Look) -> Option<ui.Color> {
+    if s.git_conflicts() { return .Some(l.bad) }
+    if s.git_staged_count() > 0 || s.git_unstaged_count() > 0 { .Some(l.warn) } else { .None }
 }
 
 /// One pointer handler covers the list, so a file drag can cross rows.
