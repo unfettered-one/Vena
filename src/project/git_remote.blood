@@ -1,0 +1,12 @@
+namespace vena
+
+/// Parses `git remote` output: one remote name per nonempty line.
+pub fn git_remote_names(output: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for line in output.lines() {
+        if !line.is_empty() {
+            names.push(line.clone())
+        }
+    }
+    names
+}

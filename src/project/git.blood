@@ -21,6 +21,11 @@ pub fn GitFile.unstaged(f: GitFile) -> bool {
 
 pub struct Git {
     pub branch: str = ""
+    pub oid: str = ""
+    pub upstream: str = ""
+    pub upstream_remote: str = ""
+    pub upstream_ref: str = ""
+    pub remotes: Vec<str> = []
     pub ahead: u64 = 0
     pub behind: u64 = 0
     pub marks: Map<str, Mark>
@@ -62,6 +67,16 @@ priv fn git_parse_bytes(out: [u8]) -> Git {
 }
 
 priv fn git_record(mut g: Git, s: str, old: str) {
+    let oid: Option<str> = try std.text.strip_prefix(s, "# branch.oid ")
+    if oid is .Some(id) {
+        if id != "(initial)" { g.oid = id }
+        return
+    }
+    let upstream: Option<str> = try std.text.strip_prefix(s, "# branch.upstream ")
+    if upstream is .Some(name) {
+        g.upstream = name
+        return
+    }
     let head: Option<str> = try std.text.strip_prefix(s, "# branch.head ")
     if head is .Some(branch) {
         g.branch = branch
@@ -107,23 +122,116 @@ priv fn git_record(mut g: Git, s: str, old: str) {
 priv linear struct GitProbe {
     child: std.sys.IoChild
     out: std.bytes.Bytes
+    input: Vec<u8> = []
+    feeding: bool = false
+    sent: u64 = 0
     state: GitRead = .Reading
 }
 
-pub linear struct GitAsk { root: GitProbe, status: GitProbe }
+pub linear struct GitJob { probe: GitProbe }
 
-priv fn git_spawn(words: Vec<str>) -> GitProbe needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn GitJob.start(root: str, args: [str], input: Option<str> = .None) -> GitJob needs { std.sys.Process } fails { std.sys.IoError } {
+    let words: Vec<str> = ["git", "-C", root.clone()]
+    for arg in args { words.push(arg.clone()) }
+    GitJob { probe: git_spawn(words, input, .MergeStdout)? }
+}
+
+pub fn GitJob.pump(mut job: GitJob) -> bool needs { std.sys.Process } {
+    git_feed(mut job.probe)
+    git_pump(mut job.probe)
+    if job.probe.out.len() > 65_536 { job.probe.out.clear() }
+    job.probe.state == .Ready || job.probe.state == .Failed
+}
+
+pub fn GitJob.finish(move job: GitJob) -> Option<str> needs { std.sys.Process } {
+    let GitJob { probe } = move job
+    let GitProbe { child, out, state } = move probe
+    if state == .Reading || state == .Waiting {
+        std.sys.IoChild.abort(move child)
+        return .Some("Git did not finish")
+    }
+    // Waiting for stdout and exit is normally complete; a read failure can leave the child alive.
+    if state == .Failed {
+        std.sys.IoChild.abort(move child)
+        let why = (out.to_str() ?? "").trim().clone()
+        return .Some(if why.is_empty() { "Git failed" } else { why })
+    }
+    let exit: Option<std.sys.Exit> = try std.sys.IoChild.close_exit(move child)
+    if exit is .Some(.Code { code: 0 }) { .None } else { .Some("Git failed") }
+}
+
+pub fn GitJob.drop(move job: GitJob) needs { std.sys.Process } {
+    let GitJob { probe } = move job
+    git_abort(move probe)
+}
+
+pub linear struct GitText { probe: GitProbe }
+
+pub fn GitText.start(root: str, args: [str], input: Option<str> = .None) -> GitText needs { std.sys.Process } fails { std.sys.IoError } {
+    let words: Vec<str> = ["git", "--no-optional-locks", "-C", root.clone()]
+    for arg in args { words.push(arg.clone()) }
+    GitText { probe: git_spawn(words, input)? }
+}
+
+pub fn GitText.pump(mut ask: GitText) -> bool needs { std.sys.Process } {
+    git_feed(mut ask.probe)
+    git_pump(mut ask.probe)
+    if ask.probe.out.len() > 1_048_576 { ask.probe.state = .Failed }
+    git_finished_read(ask.probe)
+}
+
+pub fn GitText.finish(move ask: GitText) -> Option<str> needs { std.sys.Process } {
+    let GitText { probe } = move ask
+    let .Some(out) = git_close(move probe) else { return .None }
+    try out.to_str()
+}
+
+pub fn GitText.drop(move ask: GitText) needs { std.sys.Process } {
+    let GitText { probe } = move ask
+    git_abort(move probe)
+}
+
+pub linear struct GitAsk { root: GitProbe, status: GitProbe, remotes: GitProbe, tracking: GitProbe }
+
+priv fn git_spawn(words: Vec<str>, input: Option<str> = .None, stderr: std.sys.Stream = .Null) -> GitProbe needs { std.sys.Process } fails { std.sys.IoError } {
     let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false
+        stdin: if input.is_some() { .Pipe } else { .Null }, stdout: .Capture, stderr: stderr.clone(), own_group: true, reset_sigpipe: false
     })?
-    GitProbe { child: move child, out: std.bytes.Bytes.new() }
+    let bytes: Vec<u8> = if input is .Some(text) { std.bytes.of_str(text) } else { [] }
+    GitProbe { child: move child, out: std.bytes.Bytes.new(), input: move bytes, feeding: input.is_some() }
+}
+
+priv fn git_feed(mut p: GitProbe) needs { std.sys.Process } {
+    if !p.feeding { return }
+    for _ in 0..8 {
+        if p.sent == p.input.len() { break }
+        let end = std.num.min(p.input.len(), p.sent + 65_536)
+        let wrote = try p.child.write_some(p.input.view_of()[p.sent..end])
+        match wrote {
+            .Ok(n) => { if n == 0 { return }; p.sent += n },
+            .Err(e) => {
+                if e.kind == .WouldBlock || e.kind == .TimedOut { return }
+                if e.kind != .BrokenPipe { p.state = .Failed }
+                p.sent = p.input.len()
+                break
+            },
+        }
+    }
+    if p.sent == p.input.len() {
+        std.sys.IoChild.close_stdin(mut p.child)
+        p.feeding = false
+    }
 }
 
 pub fn GitAsk.start(folder: str) -> GitAsk needs { std.sys.Process } fails { std.sys.IoError } {
     let root = git_spawn(["git", "-C", folder.clone(), "rev-parse", "--show-toplevel"])?
     errdefer git_abort(move root)
     let status = git_spawn(["git", "--no-optional-locks", "-C", folder.clone(), "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?
-    GitAsk { root: move root, status: move status }
+    errdefer git_abort(move status)
+    let remotes = git_spawn(["git", "-C", folder.clone(), "remote"])?
+    errdefer git_abort(move remotes)
+    let tracking = git_spawn(["git", "-C", folder.clone(), "for-each-ref", "--format=%(HEAD)%00%(refname:short)%00%(upstream:remotename)%00%(upstream:remoteref)", "refs/heads"])?
+    GitAsk { root: move root, status: move status, remotes: move remotes, tracking: move tracking }
 }
 
 priv fn git_pump(mut p: GitProbe) {
@@ -151,8 +259,12 @@ priv fn git_pump(mut p: GitProbe) {
 pub fn GitAsk.pump(mut g: GitAsk) -> bool {
     git_pump(mut g.root)
     git_pump(mut g.status)
-    g.root.state == .Failed || g.status.state == .Failed || (g.root.state == .Ready && g.status.state == .Ready)
+    git_pump(mut g.remotes)
+    git_pump(mut g.tracking)
+    g.root.state == .Failed || g.status.state == .Failed || (g.root.state == .Ready && g.status.state == .Ready && git_finished_read(g.remotes) && git_finished_read(g.tracking))
 }
+
+priv fn git_finished_read(p: GitProbe) -> bool { p.state == .Ready || p.state == .Failed }
 
 priv fn git_abort(move p: GitProbe) needs { std.sys.Process } {
     let GitProbe { child, .. } = move p
@@ -160,6 +272,7 @@ priv fn git_abort(move p: GitProbe) needs { std.sys.Process } {
 }
 
 priv fn git_close(move p: GitProbe) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    if p.state != .Ready { git_abort(move p); return .None }
     let GitProbe { child, out, .. } = move p
     let exit: Option<std.sys.Exit> = try std.sys.IoChild.close_exit(move child)
     if exit is .Some(.Code { code: 0 }) { .Some(out) } else { .None }
@@ -170,7 +283,9 @@ pub fn GitAsk.finish(move g: GitAsk) -> Option<Git> needs { std.sys.Process } {
         GitAsk.drop(move g)
         return .None
     }
-    let GitAsk { root, status } = move g
+    let GitAsk { root, status, remotes, tracking } = move g
+    let remote_out = git_close(move remotes)
+    let tracking_out = git_close(move tracking)
     let root_out = git_close(move root)
     let status_out = git_close(move status)
     let .Some(root_out) = root_out else { return .None }
@@ -181,13 +296,26 @@ pub fn GitAsk.finish(move g: GitAsk) -> Option<Git> needs { std.sys.Process } {
     if root_path.is_empty() { return .None }
     let result = git_parse_bytes(status_out)
     result.root = root_path
+    if remote_out is .Some(out) { result.remotes = git_remote_names(out.to_str() ?? "") }
+    if tracking_out is .Some(out) {
+        let text = out.to_str() ?? ""
+        for line in text.lines() {
+            let f = line.split("\0")
+            if f.len() != 4 || f[0] != "*" || f[1] != result.branch { continue }
+            result.upstream_remote = f[2].clone()
+            result.upstream_ref = f[3].clone()
+            break
+        }
+    }
     .Some(result)
 }
 
 pub fn GitAsk.drop(move g: GitAsk) needs { std.sys.Process } {
-    let GitAsk { root, status } = move g
+    let GitAsk { root, status, remotes, tracking } = move g
     git_abort(move root)
     git_abort(move status)
+    git_abort(move remotes)
+    git_abort(move tracking)
 }
 
 priv fn git_why(out: std.sys.Output) -> str {
@@ -198,7 +326,7 @@ priv fn git_why(out: std.sys.Output) -> str {
 }
 
 pub fn git_run(root: str, args: [str]) -> Option<str> needs { std.sys.Process } {
-    let words: Vec<str> = ["git", "--no-optional-locks", "-C", root.clone()]
+    let words: Vec<str> = ["git", "--no-optional-locks", "--literal-pathspecs", "-C", root.clone()]
     for a in args { words.push(a.clone()) }
     let cmd = std.sys.argv_command(words)
     cmd.cwd = root.clone()
@@ -223,7 +351,8 @@ pub fn git_add_all(root: str) -> Option<str> needs { std.sys.Process } {
 
 pub fn git_unstage(root: str, paths: [str]) -> Option<str> needs { std.sys.Process } {
     if paths.len == 0 { return .None }
-    let args: Vec<str> = ["reset", "-q", "HEAD", "--"]
+    let args: Vec<str> = if git_run(root, ["rev-parse", "--verify", "HEAD"]).is_none() { ["reset", "-q", "HEAD", "--"] }
+        else { ["rm", "--cached", "-q", "-f", "--"] }
     for p in paths { args.push(p.clone()) }
     git_run(root, args)
 }

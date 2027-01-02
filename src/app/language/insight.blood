@@ -85,10 +85,16 @@ fn App.next_problem(mut s: App) {
 
 /// Takes what git said, and marks the folders above a changed file too.
 pub fn App.tint(mut s: App, g: vena.Git) {
+    s.git_gutter_epoch += 1
     s.branch = g.branch.clone()
     s.git_root = g.root.clone()
     s.git_ahead = g.ahead
     s.git_behind = g.behind
+    s.git_oid = g.oid.clone()
+    s.git_upstream = g.upstream.clone()
+    s.git_upstream_remote = g.upstream_remote.clone()
+    s.git_upstream_ref = g.upstream_ref.clone()
+    s.git_remotes = g.remotes.clone()
     s.git_files = g.files.clone()
     s.git_slots = git_slots_for(s.git_files, s.git_shut)
     if s.git_sel >= s.git_slots.len() || s.git_slots[s.git_sel].header { s.git_sel = git_first_file(s.git_slots) }

@@ -1,0 +1,71 @@
+namespace vena.app
+
+test "source action sits below the message and publishes a new branch" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.app.side = .Source
+        t.app.side_w = SIDE_LEAST
+        t.app.git_root = "/work"
+        t.app.git_oid = "abcdef"
+        t.app.branch = "topic/very-long-natural-branch-name"
+        t.app.git_remotes = ["origin"]
+        t.paint()
+        t.click(85.0, BAR_H + HEAD_H + 22.0)
+        t.write("draft")
+        assert t.app.git_message == "draft" && t.app.git_pending.is_none()
+        t.click(85.0, BAR_H + HEAD_H + 60.0)
+        let .Some(req) = t.app.git_pending else { assert false; return }
+        assert req.action == .Publish && req.args[0] == "push" && req.args[3] == "origin"
+    }
+}
+
+test "shortcut never publishes an unstaged branch" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.app.side = .Source
+        t.app.git_root = "/work"
+        t.app.git_oid = "abcdef"
+        t.app.branch = "topic"
+        t.app.git_remotes = ["origin"]
+        t.app.git_message = "draft"
+        t.paint()
+        t.press(.Enter, CMD)
+        assert t.app.git_pending.is_none() && t.app.git_message == "draft"
+    }
+}
+
+test "choosing a merge side changes the undoable buffer before the file on disk" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let marked = "top\n<<<<<<< HEAD\ncurrent\n=======\nincoming\n>>>>>>> topic\nbottom\n"
+        std.sys.write_text("/work/conflict.txt", marked)?
+        t.edit("/work/conflict.txt")
+        t.app.git_root = "/work"
+        t.app.git_files = [vena.GitFile { path: "conflict.txt", conflict: true }]
+        t.tell(.Do(.GitConflict))
+        assert t.app.git_conflict.is_some()
+        t.tell(.GitConflictChoice(.Theirs))
+        assert t.doc().code.text == "top\nincoming\nbottom\n" && t.doc().dirty()
+        assert on_disk("/work/conflict.txt")? == marked
+        t.tell(.Do(.Undo))
+        assert t.doc().code.text == marked
+    }
+}
+
+test "a clicked blame annotation opens the commit details for the caret line" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.git_root = "/work"
+        t.app.git_oid = "abcdef"
+        let .Some(key) = t.app.blame_key() else { assert false; return }
+        t.app.blame_store(key.clone(), [vena.GitBlameLine { row: 0, oid: "0123456789", author: "Priya", time: 100, subject: "Track plans" }])
+        t.app.git_blame_now = 120
+        t.paint()
+        let p = t.app.pane()
+        let .Some(x) = blame_line_x(t.doc().code, 0, p, 0) else { assert false; return }
+        t.click(t.app.side_w + x + 8.0, BAR_H + vena.PAD + 10.0)
+        let .Some(detail) = t.app.git_detail else { assert false; return }
+        assert detail.line.oid == "0123456789" && detail.path == "plan.txt"
+    }
+}

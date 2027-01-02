@@ -1,0 +1,46 @@
+namespace vena
+
+test "finds two ordinary blocks with exact whole-line spans" {
+    let text = "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> topic\nmid\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> topic\nz"
+    let blocks = git_conflicts(text)
+    assert blocks.len() == 2
+    assert blocks[0].start == 2 && blocks[0].end == 41
+    assert blocks[0].ours == "x\n" && blocks[0].theirs == "y\n" && blocks[0].base.is_none()
+    assert blocks[1].start == 45 && blocks[1].end == 84
+    assert blocks[1].ours == "1\n" && blocks[1].theirs == "2\n"
+    assert git_resolve_text(text, blocks[0], .Ours) == "a\nx\nmid\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> topic\nz"
+    assert git_resolve_text(text, blocks[0], .Theirs) == "a\ny\nmid\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> topic\nz"
+    assert git_resolve_text(text, blocks[1], .Both) == "a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> topic\nmid\n1\n2\nz"
+}
+
+test "diff3 base section is captured and stays out of the resolved text" {
+    let text = "<<<<<<< ours\nA\n||||||| base\nB\n=======\nC\n>>>>>>> theirs\ntail\n"
+    let blocks = git_conflicts(text)
+    assert blocks.len() == 1
+    let block = blocks[0]
+    assert block.start == 0 && block.end == 55
+    assert block.ours == "A\n" && block.theirs == "C\n"
+    assert block.base == .Some("B\n")
+    assert git_resolve_text(text, block, .Both) == "A\nC\ntail\n"
+}
+
+test "CRLF blocks keep their line endings through resolve" {
+    let text = "<<<<<<< HEAD\r\nx\r\n=======\r\ny\r\n>>>>>>> t\r\nkeep\r\n"
+    let blocks = git_conflicts(text)
+    assert blocks.len() == 1
+    assert blocks[0].start == 0 && blocks[0].end == 40
+    assert blocks[0].ours == "x\r\n" && blocks[0].theirs == "y\r\n"
+    assert git_resolve_text(text, blocks[0], .Theirs) == "y\r\nkeep\r\n"
+    assert git_resolve_text(text, blocks[0], .Both) == "x\r\ny\r\nkeep\r\n"
+}
+
+test "a block without a closing marker is skipped and later valid blocks still parse" {
+    assert git_conflicts("<<<<<<< a\nx\n=======\ny\n").len() == 0
+    assert git_conflicts("<<<<<<< a\nx\n").len() == 0
+    assert git_conflicts(">>>>>>> stray\n=======\n").len() == 0
+    let text = "<<<<<<< a\n<<<<<<< b\nx\n=======\ny\n>>>>>>> c\n"
+    let blocks = git_conflicts(text)
+    assert blocks.len() == 1
+    assert blocks[0].start == 10 && blocks[0].ours == "x\n" && blocks[0].theirs == "y\n"
+    assert git_conflicts("<<<<<<< a\n|||||||\nb\n=======\nc\n").len() == 0
+}

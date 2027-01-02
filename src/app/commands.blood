@@ -7,11 +7,19 @@ pub enum Command {
     Comment, NextTab, LastTab, Define, Describe, NextProblem, ShowProblems, ToggleSide, ShowFiles, ToggleTerm, NewTerm, Quit
     Open, Rename, Duplicate, CopyFile, CutFile, PasteFile, CopyPath, CopyShort, TermHere, Reveal, Trash, UndoFile, CollapseAll
     ShowSource, GitStageAll, GitUnstageAll, GitCommit, GitMessage, GitRefresh
+    GitFetch, GitPull, GitPush, GitSync, GitPublish
+    GitBlame
+    GitHistory, GitTimeline
+    GitContinue, GitAbort, GitConflict
+    GitSwitchBranch, GitNewBranch, GitAddRemote, GitTag, GitStash, GitApplyStash, GitPopStash
+    GitCommitPush, GitCommitSync, GitAmend, GitUndoCommit, GitNewWorktree, GitOpenWorktree
+    GitNextChange, GitPreviousChange
+    GitOpenRepository
 }
 
 priv const FINDER: str = if vena.MAC { "Reveal in Finder" } else { "Show in Folder" }
 
-pub const COMMANDS: [(Command, str, str); 48] = [
+pub const COMMANDS: [(Command, str, str); 75] = [
     (.GoFile, "Go to File…", "P"), (.OpenFolder, "Open Folder…", "⇧O"), (.OpenFile, "Open File…", "O")
     (.NewFile, "New Tab", "N"), (.MakeFile, "New File…", ""), (.NewFolder, "New Folder…", ""), (.Save, "Save", "S"), (.SaveAs, "Save As…", "⇧S")
     (.SaveAll, "Save All", ""), (.CloseTab, "Close Tab", "W"), (.CloseFolder, "Close Folder", ""), (.Undo, "Undo", "Z"), (.Redo, "Redo", "⇧Z")
@@ -26,6 +34,16 @@ pub const COMMANDS: [(Command, str, str); 48] = [
     (.Trash, "Move to Trash", ""), (.UndoFile, "Undo File Change", ""), (.CollapseAll, "Close All Folders", "")
     (.ShowSource, "Show Source Control", ""), (.GitStageAll, "Stage All Changes", ""), (.GitUnstageAll, "Unstage All Changes", "")
     (.GitCommit, "Commit Staged Changes", "↩"), (.GitMessage, "Write Commit Message…", ""), (.GitRefresh, "Refresh Source Control", "")
+    (.GitFetch, "Fetch", ""), (.GitPull, "Pull", ""), (.GitPush, "Push", ""), (.GitSync, "Sync Changes (Merge Then Push)", ""), (.GitPublish, "Publish Branch…", "")
+    (.GitBlame, "Toggle Line History", "")
+    (.GitHistory, "Show Commit History", ""), (.GitTimeline, "Show File Timeline", "")
+    (.GitContinue, "Continue Git Operation", ""), (.GitAbort, "Abort Git Operation…", ""), (.GitConflict, "Resolve Current Conflict", "")
+    (.GitSwitchBranch, "Switch Branch…", ""), (.GitNewBranch, "Create Branch…", ""), (.GitAddRemote, "Add Git Remote…", ""), (.GitTag, "Create Git Tag…", "")
+    (.GitStash, "Stash Changes…", ""), (.GitApplyStash, "Apply Stash…", ""), (.GitPopStash, "Pop Stash…", "")
+    (.GitCommitPush, "Commit & Push", ""), (.GitCommitSync, "Commit & Sync…", ""), (.GitAmend, "Amend Last Commit…", "")
+    (.GitUndoCommit, "Undo Last Commit…", ""), (.GitNewWorktree, "Create Worktree…", ""), (.GitOpenWorktree, "Open Worktree…", "")
+    (.GitNextChange, "Go to Next Git Change", ""), (.GitPreviousChange, "Go to Previous Git Change", "")
+    (.GitOpenRepository, "Open Git Repository…", "")
 ]
 
 /// The name and the keys of a command.
@@ -140,6 +158,7 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
         .UndoFile => s.undo_files()
         .CollapseAll => { s.tree.collapse(); s.slide = 0.0 }
         .ShowSource => {
+            s.git_history = .None
             s.side = .Source
             s.side_on = true
             s.git_old = true
@@ -151,5 +170,32 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
         .GitCommit => s.git_commit()
         .GitMessage => { s.side = .Source; s.side_on = true; cmds.focus(git_message_id()) }
         .GitRefresh => s.git_refresh()
+        .GitFetch => s.run_git(.Fetch)
+        .GitPull => s.run_git(.Pull)
+        .GitPush => s.run_git(.Push)
+        .GitSync => s.run_git(.Sync)
+        .GitPublish => s.run_git(.Publish)
+        .GitBlame => s.git_blame_on = !s.git_blame_on
+        .GitHistory => s.git_history_open(false)
+        .GitTimeline => s.git_history_open(true)
+        .GitContinue => s.run_git(.Continue)
+        .GitAbort => s.run_git(.Abort)
+        .GitConflict => s.show_git_conflict()
+        .GitSwitchBranch => s.run_git(.SwitchBranch)
+        .GitNewBranch => s.run_git(.NewBranch)
+        .GitAddRemote => s.run_git(.AddRemote)
+        .GitTag => s.run_git(.NewTag)
+        .GitStash => s.run_git(.Stash)
+        .GitApplyStash => s.run_git(.ApplyStash)
+        .GitPopStash => s.run_git(.PopStash)
+        .GitCommitPush => if !s.git_upstream_remote.is_empty() && s.git_behind == 0 { s.git_commit(.Push) } else { s.say("An up-to-date upstream is required") }
+        .GitCommitSync => if !s.git_upstream_remote.is_empty() { s.git_commit(if s.git_behind == 0 { .Push } else { .Sync }) } else { s.say("Publish the branch before syncing") }
+        .GitAmend => s.run_git(.Amend)
+        .GitUndoCommit => s.run_git(.UndoCommit)
+        .GitNewWorktree => s.run_git(.NewWorktree)
+        .GitOpenWorktree => s.run_git(.OpenWorktree)
+        .GitNextChange => { s.gutter_change(true); cmds.focus(code_id()) }
+        .GitPreviousChange => { s.gutter_change(false); cmds.focus(code_id()) }
+        .GitOpenRepository => s.run_git(.OpenRepository)
     }
 }

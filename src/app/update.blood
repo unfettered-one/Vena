@@ -8,6 +8,7 @@ fn App.act(mut s: App, a: vena.Act) {
 }
 
 pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    let choosing = s.git_choice.is_some()
     match move msg {
         .Start => if s.docs.is_empty() { cmds.focus(ui.key("root")) } else { cmds.focus(code_id()) }
         .Beat => s.beat()
@@ -69,6 +70,40 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .GitStageAll => s.git_stage_all()
         .GitUnstageAll => s.git_unstage_all()
         .GitCommit => s.git_commit()
+        .GitRun(action) => {
+            s.run_git(action)
+            if action is .Resolve {
+                for i in 0..s.git_slots.len() {
+                    if s.git_slots[i].merge && !s.git_slots[i].header {
+                        s.git_row(i, mut cmds)
+                        break
+                    }
+                }
+            }
+        }
+        .GitActions(x, y) => s.git_actions(x, y)
+        .GitSyncAnswer(yes) => s.answer_git_sync(yes)
+        .GitAbortAnswer(yes) => {
+            let pending = s.git_abort_confirm
+            s.git_abort_confirm = false
+            if yes && pending { s.git_operation_run(.Abort) }
+        }
+        .GitConflictChoice(choice) => { s.choose_conflict(choice); if s.git_conflict.is_none() { cmds.focus(code_id()) } }
+        .GitChoiceText(text, second) => s.set_git_choice(move text, second)
+        .GitChoiceMark(down) => s.mark_git_choice(down)
+        .GitChoiceTake(i) => {
+            if s.take_git_choice(i) is .Some(folder) { s.part(.Folder(folder), mut cmds) }
+            if s.git_choice.is_none() { cmds.focus(code_id()) }
+        }
+        .GitLineDetails => s.show_line_details()
+        .GitLineDiff => s.open_line_diff(mut cmds)
+        .GitHistoryToggle => s.git_history_switch()
+        .GitHistoryRange(range) => s.git_history_open(false, range)
+        .GitHistoryPage(forward) => s.git_history_page(forward)
+        .GitHistoryPick(i) => s.git_history_pick(i)
+        .GitHistoryDiff(i) => s.open_history_diff(i, mut cmds)
+        .GitDetailFiles(forward) => s.git_detail_files(forward)
+        .GitRevertCommit => s.confirm_revert_commit()
         .GitRevertYes => s.git_revert_yes()
         .GitRevertNo => s.git_confirm = .None
         .GitRow(i) => s.git_row(i, mut cmds)
@@ -84,6 +119,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .DiffScrollTo(ratio, pane) => s.diff_scroll_to(ratio, pane)
         .DiffHot(on) => s.diff_hot(on)
         .DiffHunk(h) => s.diff_revert_hunk(h)
+        .DiffStageHunk(h) => s.diff_stage_hunk(h)
         .DiffRevert => s.diff_revert_file()
         .DiffStage => s.diff_stage_file()
         .GitOver(i) => s.git_over = i
@@ -131,6 +167,11 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Pick(i) => s.take(i, mut cmds)
         .Picked => s.take(s.mark, mut cmds)
         .Escape => {
+            if s.git_choice.is_some() { s.git_choice = .None; cmds.focus(code_id()); return }
+            if s.git_abort_confirm { s.git_abort_confirm = false; return }
+            if s.git_conflict.is_some() { s.git_conflict = .None; cmds.focus(code_id()); return }
+            if s.git_sync_confirm { s.git_sync_confirm = false; return }
+            if s.git_detail is .Some(_) { s.git_detail = .None; cmds.focus(code_id()); return }
             if s.git_confirm is .Some(_) { s.git_confirm = .None; return }
             if s.menu is .Some(_) { s.menu = .None; if s.files.focused { cmds.focus(rows_id()); return } }
             else if s.leave is .Some(_) { s.leave = .None }
@@ -190,6 +231,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Split(y) => { s.term_h = std.num.clamp(s.win.h - STATUS_H - y, 90.0, std.num.max(s.win.h - 220.0, 90.0)); s.term_hot = true; s.pointer = .ResizeNS }
         .TermWake | .Nothing => {}
     }
+    if !choosing && s.git_choice.is_some() { cmds.focus(ui.key("root").child("git-choice").child("sheet").child("name")) }
 }
 
 /// Puts what was copied elsewhere at the caret.

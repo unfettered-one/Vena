@@ -25,8 +25,12 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
         if s.menu is .Some(m) { popup(s, mut v, m, size) }
         if s.leave is .Some(leave) { question(s, mut v, leave, size.w) }
         if s.git_confirm is .Some(_) { discard_question(s, mut v, size.w) }
+        if s.git_sync_confirm || s.git_abort_confirm { sync_question(s, mut v, size.w) }
+        if s.git_detail is .Some(detail) { git_detail_card(s, mut v, detail, size.w) }
+        if s.git_conflict is .Some(conflict) { git_conflict_card(s, mut v, conflict, size.w) }
+        if s.git_choice is .Some(choice) { git_choice_card(s, mut v, choice, size.w) }
     }
-    if s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None { shortcuts(s, mut v) }
+    if s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None && !s.git_sync_confirm && !s.git_abort_confirm && s.git_detail.is_none() && s.git_conflict.is_none() && s.git_choice.is_none() { shortcuts(s, mut v) }
 }
 
 /// The edge of the sidebar, which can be dragged.
@@ -55,6 +59,13 @@ priv fn grip(s: App, mut v: ui.View<Msg>, at: f32) {
 /// A box over the window blocks the keys that are declared outside it, so an open box declares them itself.
 priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
+    if s.git_choice.is_some() {
+        v.key(.Up, ui.Mods {}, .GitChoiceMark(false))
+        v.key(.Down, ui.Mods {}, .GitChoiceMark(true))
+        v.key(.Enter, ui.Mods {}, .GitChoiceTake(.None))
+        return
+    }
+    if s.git_sync_confirm || s.git_abort_confirm || s.git_detail.is_some() || s.git_conflict.is_some() { return }
     if s.git_confirm is .Some(_) {
         v.key(.Enter, ui.Mods {}, .GitRevertNo)
         return

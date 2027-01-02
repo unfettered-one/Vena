@@ -1,0 +1,27 @@
+namespace vena.app
+
+struct ConflictView { path: str, revision: u64, block: vena.GitConflict, count: u64 }
+
+fn App.show_git_conflict(mut s: App) {
+    if s.at >= s.docs.len() || s.docs[s.at].diff.is_some() { return }
+    let d = s.docs[s.at]
+    let path = git_relative(s.git_root, d.path)
+    let conflicted = for f in s.git_files { if f.conflict && f.path == path { break true } } else { false }
+    if !conflicted { s.say("The active file has no Git conflict"); return }
+    let blocks = vena.git_conflicts(d.code.text)
+    if blocks.is_empty() { s.say("No text conflict markers remain. Save and stage the resolution."); return }
+    s.git_conflict = .Some(ConflictView { path: d.path.clone(), revision: d.code.revision, block: blocks[0].clone(), count: blocks.len() })
+}
+
+fn App.choose_conflict(mut s: App, choice: vena.ConflictChoice) {
+    let .Some(view) = std.mem.replace(mut s.git_conflict, .None) else { return }
+    if s.at >= s.docs.len() || s.docs[s.at].path != view.path || s.docs[s.at].code.revision != view.revision {
+        s.say("The file changed. Open the conflict again.")
+        return
+    }
+    let block = view.block
+    let text = block.accept(choice)
+    s.docs[s.at].code.replace([(block.start, block.end)], text)
+    s.keep = true
+    s.show_git_conflict()
+}

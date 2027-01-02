@@ -1,0 +1,91 @@
+namespace vena
+
+test "history parses nothing from empty output" {
+    assert git_history_parse("").is_empty()
+}
+
+test "history reads a root commit with no parents and no refs" {
+    let rows = git_history_parse("abc\0\0Ada\01700000000\0first commit\0")
+    assert rows.len() == 1
+    let r = rows[0]
+    assert r.oid == "abc" && r.author == "Ada" && r.time == 1700000000
+    assert r.subject == "first commit" && r.refs == ""
+    assert r.parents.is_empty()
+}
+
+test "history keeps every parent of a merge and the refs of each commit" {
+    let out = "m1\0a1 b2\0Vena\01700000100\0Merge branch topic\0HEAD -> main, origin/main\0"
+    out.push("a1\0c0\0Ada\01700000050\0work on a\0\0")
+    out.push("c0\0\0Ada\01700000000\0root\0\0")
+    let rows = git_history_parse(out)
+    assert rows.len() == 3
+    assert rows[0].parents == ["a1", "b2"] && rows[0].refs == "HEAD -> main, origin/main"
+    assert rows[1].parents == ["c0"] && rows[1].refs == ""
+    assert rows[2].parents.is_empty() && rows[2].subject == "root"
+}
+
+test "history keeps subjects with spaces, quotes, and unicode" {
+    let out = "f00\0\0Zoë O'Neil\01700000000\0fix \"quoted\" café\0\0"
+    let rows = git_history_parse(out)
+    assert rows.len() == 1
+    assert rows[0].author == "Zoë O'Neil" && rows[0].subject == "fix \"quoted\" café"
+}
+
+test "history drops a commit with a bad time and keeps the ones after it" {
+    let out = "bad\0\0Ada\0not-a-time\0broken\0\0"
+    out.push("good\0\0Ada\01700000000\0fine\0\0")
+    let rows = git_history_parse(out)
+    assert rows.len() == 1 && rows[0].oid == "good"
+}
+
+test "history drops a trailing partial commit" {
+    let rows = git_history_parse("one\0\0Ada\01700000000\0done\0\0two\0\0Ada")
+    assert rows.len() == 1 && rows[0].oid == "one"
+}
+
+priv fn ghist_run(root: str, words: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let argv: Vec<str> = ["git", "-c", "user.name=Vena Tester", "-c", "user.email=vena@example.com", "-C", root.clone()]
+    for w in words { argv.push(w.clone()) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$root/missing-config"])
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn ghist_log(root: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let argv: Vec<str> = ["git", "-C", root.clone(), "log", "-z", "--format=%H%x00%P%x00%an%x00%at%x00%s%x00%D"]
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$root/missing-config"])
+    cmd.stdout = .Capture
+    let out = std.sys.Process.run(cmd)?
+    out.stdout.clone()
+}
+
+test "history matches real git log output for a merge and a root commit" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-history")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        ghist_run(root, ["init", "--template=", "-q", "-b", "main"])?
+        std.sys.write_text(std.path.join(root, "a.txt"), "a\n")?
+        ghist_run(root, ["add", "--", "a.txt"])?
+        ghist_run(root, ["commit", "-q", "--date=@1700000000 +0000", "-m", "root commit"])?
+        ghist_run(root, ["checkout", "-q", "-b", "topic"])?
+        std.sys.write_text(std.path.join(root, "b.txt"), "b\n")?
+        ghist_run(root, ["add", "--", "b.txt"])?
+        ghist_run(root, ["commit", "-q", "--date=@1700000050 +0000", "-m", "topic work"])?
+        ghist_run(root, ["checkout", "-q", "main"])?
+        std.sys.write_text(std.path.join(root, "c.txt"), "c\n")?
+        ghist_run(root, ["add", "--", "c.txt"])?
+        ghist_run(root, ["commit", "-q", "--date=@1700000060 +0000", "-m", "main work"])?
+        ghist_run(root, ["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"])?
+        let rows = git_history_parse(ghist_log(root)?)
+        assert rows.len() == 4
+        assert rows[0].subject == "Merge topic" && rows[0].parents.len() == 2
+        assert rows[0].author == "Vena Tester" && rows[0].time > 1700000100
+        assert rows[0].refs.starts_with("HEAD -> main")
+        assert rows[3].subject == "root commit" && rows[3].parents.is_empty()
+        assert rows[3].time == 1700000000 && rows[3].refs == ""
+    }
+}

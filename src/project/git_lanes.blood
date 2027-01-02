@@ -1,0 +1,66 @@
+namespace vena
+
+/// One commit row in topological order: its id and its parent ids, first parent first.
+pub struct GitLaneInput {
+    pub oid: str
+    pub parents: Vec<str>
+}
+
+/// The lane (column) of one commit and the line segments drawn below it.
+/// Each edge is (top lane, bottom lane) between this row and the next.
+pub struct GitLane {
+    pub dot: u64
+    pub edges: Vec<(u64, u64)>
+}
+
+/// Assigns each commit a lane and the edges to the next row.
+/// `lanes` holds the pending oid per column; "" is a free column.
+pub fn git_lanes(rows: [GitLaneInput]) -> Vec<GitLane> {
+    let out: Vec<GitLane> = []
+    let lanes: Vec<str> = []
+    for row in rows {
+        let col = lane_of(lanes, row.oid)
+        if col == lanes.len() { col = lane_free(mut lanes) }
+        let edges: Vec<(u64, u64)> = []
+        for j in 0..lanes.len() {
+            if j != col && lanes[j] != "" { edges.push((j, j)) }
+        }
+        lanes[col] = ""
+        for i in 0..row.parents.len() {
+            let parent = row.parents[i].clone()
+            let to = lane_of(lanes, parent)
+            if to == lanes.len() {
+                to = if i == 0 { col } else { lane_free(mut lanes) }
+                lanes[to] = parent
+            }
+            edges.push((col, to))
+        }
+        lane_trim(mut lanes)
+        out.push(GitLane { dot: col, edges: edges })
+    }
+    out
+}
+
+/// The column holding `oid`, or `lanes.len()` when no column does.
+priv fn lane_of(lanes: [str], oid: str) -> u64 {
+    for j in 0..lanes.len() {
+        if lanes[j] == oid { return j }
+    }
+    lanes.len()
+}
+
+/// The first free column; appends one when every column is taken.
+priv fn lane_free(mut lanes: Vec<str>) -> u64 {
+    for j in 0..lanes.len() {
+        if lanes[j] == "" { return j }
+    }
+    lanes.push("")
+    lanes.len() - 1
+}
+
+/// Drops free columns at the right end so the graph stays as narrow as its history.
+priv fn lane_trim(mut lanes: Vec<str>) {
+    let n = lanes.len()
+    while n > 0 && lanes[n - 1] == "" { n -= 1 }
+    lanes.truncate(n)
+}

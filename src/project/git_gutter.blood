@@ -1,0 +1,77 @@
+namespace vena
+
+@derive(Copy, Eq) pub enum GitGutterTone { Added, Modified, Deleted }
+
+@derive(Copy) pub struct GitGutterRun { pub first: u64, pub end: u64, pub tone: GitGutterTone }
+
+@derive(Copy) priv struct GitGutterHunk { old_count: u64, new_start: u64, new_count: u64 }
+
+@derive(Copy) priv struct GitGutterSpan { start: u64, count: u64 }
+
+/// Reads a unified=0 diff and returns the new-side rows to mark, 0-based and half-open.
+/// Added and modified runs cover the new lines. A pure deletion is one row: the row above the
+/// gap, or row 0 when the gap is at the top. Runs are sorted, non-overlapping, and clipped to rows.
+/// Lines that are not hunk headers are skipped.
+pub fn git_gutter_parse(text: str, rows: u64) -> Vec<GitGutterRun> {
+    let runs: Vec<GitGutterRun> = []
+    if rows == 0 { return runs }
+    for line in text.lines() {
+        let .Some(h) = git_gutter_hunk(line) else { continue }
+        if h.new_count == 0 {
+            if h.old_count == 0 { continue }
+            let anchor: u64 = if h.new_start == 0 { 0 } else if h.new_start - 1 < rows { h.new_start - 1 } else { rows - 1 }
+            runs.push(GitGutterRun { first: anchor, end: anchor + 1, tone: .Deleted })
+            continue
+        }
+        if h.new_start == 0 { continue }
+        let first = h.new_start - 1
+        if first >= rows { continue }
+        let room = rows - first
+        let end = if h.new_count >= room { rows } else { first + h.new_count }
+        let tone: GitGutterTone = if h.old_count == 0 { .Added } else { .Modified }
+        runs.push(GitGutterRun { first, end, tone })
+    }
+    runs.sort_by { a, b => if a.first < b.first || (a.first == b.first && a.end > b.end) { .Less }
+        else if a.first == b.first && a.end == b.end { .Equal } else { .Greater } }
+    let out: Vec<GitGutterRun> = []
+    let covered: u64 = 0
+    let cur: Option<GitGutterRun> = .None
+    for run in runs {
+        let first = if run.first > covered { run.first } else { covered }
+        if first >= run.end { continue }
+        covered = run.end
+        if cur is .Some(c) && c.end == first && c.tone == run.tone && run.tone != .Deleted {
+            cur = .Some(GitGutterRun { first: c.first, end: run.end, tone: c.tone })
+            continue
+        }
+        if cur is .Some(c) { out.push(c) }
+        cur = .Some(GitGutterRun { first, end: run.end, tone: run.tone })
+    }
+    if cur is .Some(c) { out.push(c) }
+    out
+}
+
+priv fn git_gutter_hunk(line: str) -> Option<GitGutterHunk> {
+    if !line.starts_with("@@ ") { return .None }
+    let parts = std.text.split_whitespace(line)
+    if parts.len() < 4 || parts[0] != "@@" || parts[3] != "@@" { return .None }
+    let .Some(old) = git_gutter_span(parts[1], '-') else { return .None }
+    let .Some(new) = git_gutter_span(parts[2], '+') else { return .None }
+    .Some(GitGutterHunk { old_count: old.count, new_start: new.start, new_count: new.count })
+}
+
+priv fn git_gutter_span(s: str, sign: u8) -> Option<GitGutterSpan> {
+    if s.len() < 2 || s.byte(0) != sign { return .None }
+    let body = s[1..s.len()]
+    if body.len() == 0 { return .None }
+    let comma: Option<std.text.Pair> = try std.text.split_once(body, ",")
+    if comma is .Some(c) {
+        let start: Option<u64> = try std.num.parse_u64(c.before)
+        let count: Option<u64> = try std.num.parse_u64(c.after)
+        if start is .Some(a) && count is .Some(n) { return .Some(GitGutterSpan { start: a, count: n }) }
+        return .None
+    }
+    let start: Option<u64> = try std.num.parse_u64(body)
+    if start is .Some(a) { return .Some(GitGutterSpan { start: a, count: 1 }) }
+    .None
+}

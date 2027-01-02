@@ -3,17 +3,29 @@ namespace vena.app
 
 fn git_form(s: App, mut v: ui.View<Msg>) {
     let l = s.look
-    v.row("git", ui.Box { h: .Fixed(GIT_FORM_H), gap: 6.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) }) { mut v =>
-        let spec = ui.FieldSpec { w: .Fill, ..field_look(mut v, l, s.git_message.is_empty()) }
-        v.field("message", "Commit message", s.git_message, spec, { move t => Msg.GitMessage(move t) })
-        let can = !s.git_message.trim().is_empty() && s.git_staged_count() > 0
-        let st = v.style(ui.Style {
-            bg: .Some(if can { l.accent } else { l.lit }), hover_bg: .Some(if can { l.accent } else { l.lit })
-            color: .Some(if can { accent_ink(l.accent) } else { l.quiet })
-            font: app_font(12.0, ui.FACE_MEDIUM), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0)
-        })
-        v.button_styled("commit", "Commit", st, .GitCommit)
-        v.describe(0u8, "Commit staged changes")
+    v.col("git", ui.Box { h: .Fixed(GIT_FORM_H), gap: 8.0, style: v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 8.0 } }) }) { mut v =>
+        let spec = ui.FieldSpec { w: .Fill, h: .Fixed(28.0), ..field_look(mut v, l, s.git_message.is_empty()) }
+        let keys = if vena.MAC { "⌘Enter" } else { "Ctrl+Enter" }
+        let hint = if s.branch.is_empty() || s.branch == "(detached)" || s.side_w < 300.0 { "Message ($keys to commit)" }
+            else { "Message ($keys on ${s.branch})" }
+        v.field("message", hint, s.git_message, spec, { move t => Msg.GitMessage(move t) })
+        let action = s.primary_git()
+        let can = s.git_running.is_none() && action != .None && (action != .Commit || (!s.git_message.trim().is_empty() && s.git_staged_count() > 0))
+        let label = if s.git_running is .Some(running) { git_busy_text(running) } else { s.git_action_text(action) }
+        let bg = if can { l.accent } else { l.lit }
+        let ink = if can { accent_ink(l.accent) } else { l.quiet }
+        v.row("actions", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { radius: 6.0, clip_children: true, bg: .Some(bg) }) }) { mut v =>
+            let hover = if can { ui.Color.with_alpha(ink, 0.12) } else { l.lit }
+            let st = v.style(ui.Style { bg: .Some(bg), color: .Some(ink), hover_bg: .Some(hover), pressed_bg: .Some(bg), font: ui.Font { align: .Center, ..app_font(12.0, ui.FACE_MEDIUM) } })
+            if can { v.button_box("main", label, .Fill, .Fill, st, .GitRun(action)) }
+            else { v.text_box("main", label, .Fill, .Fixed(16.0), st) }
+            v.describe(0u8, if s.git_running.is_some() { label.clone() } else { s.git_action_hint(action) })
+            if !s.git_root.is_empty() {
+                v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fixed(18.0), style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(ink, 0.35)) }) })
+                v.button_box("more", "⌄", .Fixed(34.0), .Fill, st, .GitActions(10.0, BAR_H + HEAD_H + GIT_FORM_H))
+                v.describe(0u8, "More Git actions")
+            }
+        }
     }
 }
 
@@ -22,13 +34,13 @@ priv fn source_row(s: App, mut v: ui.View<Msg>, i: u64) {
     if i >= s.git_slots.len() { return }
     let slot = s.git_slots[i]
     if slot.header {
-        let count = if slot.staged { s.git_staged_count() } else { s.git_unstaged_count() }
-        let title = if slot.staged { "Staged Changes" } else { "Changes" }
+        let count = if slot.merge { s.git_conflict_count() } else if slot.staged { s.git_staged_count() } else { s.git_unstaged_count() }
+        let title = if slot.merge { "Merge Changes" } else if slot.staged { "Staged Changes" } else { "Changes" }
         let over = s.git_over == .Some(i)
         v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 6.0, style: v.style(ui.Style { bg: .Some(if over { l.lit } else { ui.Color.clear() }), pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 } }) }) { mut v =>
             v.text_box("title", title, .Fill, .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_SEMIBOLD))
             v.text("n", "$count", words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
-            mark(mut v, l, "all", if slot.staged { "Unstage all changes" } else { "Stage all changes" }, if slot.staged { "minus" } else { "plus" }, false, if slot.staged { Msg.GitUnstageAll } else { Msg.GitStageAll })
+            if !slot.merge { mark(mut v, l, "all", if slot.staged { "Unstage all changes" } else { "Stage all changes" }, if slot.staged { "minus" } else { "plus" }, false, if slot.staged { Msg.GitUnstageAll } else { Msg.GitStageAll }) }
         }
         return
     }

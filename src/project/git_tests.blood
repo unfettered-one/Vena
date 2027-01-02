@@ -6,6 +6,7 @@ test "status keeps branch counts and the destination of a rename" {
     out.push("?  notes\nwith a newline.txt\0! ignored\0")
     let g = git_parse_bytes(out)
     assert g.branch == "topic/test" && g.ahead == 12 && g.behind == 3
+    assert g.oid == "abc" && g.upstream == "origin/topic/test"
     assert g.root == "" && g.marks.len() == 2
     assert g.marks.lookup("café/new name") is .Some(.Changed)
     assert g.marks.lookup(" notes\nwith a newline.txt") is .Some(.Untracked)
@@ -65,6 +66,7 @@ test "asking from a subfolder returns the real root and root-relative status" {
         std.sys.write_text(std.path.join(sub, "new file.txt"), "untracked\n")?
         let .Some(g) = git_fixture_read(sub)? else { assert false; return }
         assert std.path.normalize(g.root) == std.path.normalize(root) && g.branch == "vena-test"
+        assert g.oid.is_empty() && g.upstream.is_empty() && g.remotes.is_empty()
         assert g.marks.len() == 2
         assert g.marks.lookup("staged.txt") is .Some(.Added)
         assert g.marks.lookup("sub/new file.txt") is .Some(.Untracked)

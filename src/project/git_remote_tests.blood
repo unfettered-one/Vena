@@ -1,0 +1,13 @@
+namespace vena
+
+test "git remote output with no remotes has no names" {
+    let names = git_remote_names("")
+    assert names.is_empty()
+}
+
+test "git remote output keeps each remote name on its own line" {
+    let names = git_remote_names("origin\nupstream\n")
+    assert names.len() == 2
+    assert names[0] == "origin"
+    assert names[1] == "upstream"
+}

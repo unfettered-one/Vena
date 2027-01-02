@@ -1,0 +1,38 @@
+namespace vena
+
+// One commit from `git log -z --format=%H%x00%P%x00%an%x00%at%x00%s%x00%D`.
+// Each of the six fields is followed by a NUL, so a commit is six NUL-terminated fields.
+pub struct GitHistoryRow {
+    pub oid: str = ""
+    pub parents: Vec<str> = []
+    pub author: str = ""
+    pub time: i64 = 0
+    pub subject: str = ""
+    pub refs: str = ""
+}
+
+// Rows for every complete commit in `text`. A trailing partial commit is dropped.
+// A commit whose time is not a number is dropped too, and the fields after it still line up.
+pub fn git_history_parse(text: str) -> Vec<GitHistoryRow> {
+    let fields = text.split("\0")
+    let rows: Vec<GitHistoryRow> = []
+    let commits = fields.len() / 6
+    for i in 0..commits {
+        let at = i * 6
+        let parsed: Option<i64> = try std.num.parse_i64(fields[at + 3])
+        let .Some(time) = parsed else { continue }
+        let parents: Vec<str> = []
+        for p in fields[at + 1].split(" ") {
+            if !p.is_empty() { parents.push(p.clone()) }
+        }
+        rows.push(GitHistoryRow {
+            oid: fields[at].clone(),
+            parents: parents,
+            author: fields[at + 2].clone(),
+            time: time,
+            subject: fields[at + 4].clone(),
+            refs: fields[at + 5].clone(),
+        })
+    }
+    rows
+}

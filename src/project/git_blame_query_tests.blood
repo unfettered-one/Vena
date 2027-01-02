@@ -1,0 +1,88 @@
+namespace vena
+
+priv fn blame_fixture_run(root: str, words: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.argv_command(words)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$root/missing-config"])
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn blame_fixture_wait(root: str, path: str, contents: Option<str>, first: u64, last: u64) -> Option<str> needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let ask = GitBlameAsk.start(root, path, contents, first, last)?
+    for _ in 0..5000 {
+        if GitBlameAsk.pump(mut ask) { return GitBlameAsk.finish(move ask) }
+        std.time.sleep(std.time.Duration { ns: 1_000_000 })
+    }
+    GitBlameAsk.drop(move ask)
+    assert false
+    .None
+}
+
+priv fn blame_fixture_repo(temp: std.r#test.TempDir, name: str, text: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let root = temp.join(name)?
+    std.sys.Fs.make_dir_all(root)?
+    blame_fixture_run(root, ["git", "init", "--template=", "-b", "main"])?
+    blame_fixture_run(root, ["git", "config", "user.name", "Vena Tests"])?
+    blame_fixture_run(root, ["git", "config", "user.email", "vena@example.com"])?
+    blame_fixture_run(root, ["git", "config", "commit.gpgsign", "false"])?
+    std.sys.write_text(std.path.join(root, "a.txt"), text)?
+    blame_fixture_run(root, ["git", "add", "--", "a.txt"])?
+    blame_fixture_run(root, ["git", "commit", "-q", "-m", "first"])?
+    root
+}
+
+test "clean blame reports the committed author for the requested range" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-blame")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = blame_fixture_repo(temp, "repo", "one\ntwo\nthree\n")?
+        let .Some(out) = blame_fixture_wait(root, "a.txt", .None, 2, 3)? else { assert false; return }
+        assert out.contains("author Vena Tests\n")
+        assert out.contains("\ttwo\n") && out.contains("\tthree\n")
+        assert !out.contains("\tone\n")
+    }
+}
+
+test "blame of supplied contents marks edited lines as uncommitted" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-blame-contents")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = blame_fixture_repo(temp, "repo", "one\ntwo\n")?
+        let .Some(out) = blame_fixture_wait(root, "a.txt", .Some("one\nchanged\n"), 1, 2)? else { assert false; return }
+        assert out.contains("author External file (--contents)\n")
+        assert out.contains("\tchanged\n")
+    }
+}
+
+test "blame pumps a contents payload larger than a pipe buffer without blocking" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-blame-big")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = blame_fixture_repo(temp, "repo", "seed\n")?
+        let filler = std.bytes.Bytes.new()
+        for _ in 0..600000 { filler.push_byte(120) }
+        let text: Option<str> = try filler.to_str()
+        let .Some(big) = text else { assert false; return }
+        let .Some(out) = blame_fixture_wait(root, "a.txt", .Some("first\n${big}\n"), 1, 2)? else { assert false; return }
+        assert out.contains("author External file (--contents)\n")
+    }
+}
+
+test "blame of a missing path finishes as none" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-blame-missing")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = blame_fixture_repo(temp, "repo", "one\n")?
+        assert blame_fixture_wait(root, "nope.txt", .None, 1, 1)? is .None
+    }
+}
+
+test "dropping an ask before it finishes is quiet" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("vena-blame-drop")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = blame_fixture_repo(temp, "repo", "one\n")?
+        let ask = GitBlameAsk.start(root, "a.txt", .None, 1, 1)?
+        GitBlameAsk.drop(move ask)
+    }
+}

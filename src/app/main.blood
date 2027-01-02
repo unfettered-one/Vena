@@ -6,6 +6,107 @@ priv const REST_MS: u64 = 1000
 /// A dialog of another program, and a shell on Windows, can't wake the window. It looks at them this often.
 priv const LOOK_MS: u64 = 15
 
+priv linear struct RunningGit { req: GitRequest, job: vena.GitJob }
+priv linear struct RunningBlame { key: BlameKey, ask: vena.GitBlameAsk }
+priv linear struct RunningHistory { key: HistoryKey, ask: vena.GitText }
+priv linear struct RunningChoice { action: GitAction, root: str, ask: vena.GitText }
+priv linear struct RunningGutter { key: GutterKey, ask: vena.GitText }
+
+priv fn drop_gutter(move running: RunningGutter) needs { std.sys.Process } {
+    let RunningGutter { ask, .. } = move running
+    vena.GitText.drop(move ask)
+}
+
+priv fn step_gutter(mut s: App, key: Option<GutterKey>, move running: RunningGutter) -> Option<RunningGutter> needs { std.sys.Process } {
+    let open = move running
+    if key != .Some(open.key.clone()) { drop_gutter(move open); return .None }
+    if !open.ask.pump() { return .Some(move open) }
+    let RunningGutter { key: done, ask } = move open
+    let runs = vena.git_gutter_parse(vena.GitText.finish(move ask) ?? "", done.rows)
+    s.git_gutter = .Some(GutterPage { key: move done, runs: move runs })
+    .None
+}
+
+priv fn drop_choice(move running: RunningChoice) needs { std.sys.Process } {
+    let RunningChoice { ask, .. } = move running
+    vena.GitText.drop(move ask)
+}
+
+priv fn step_choice(mut s: App, move running: RunningChoice) -> Option<RunningChoice> needs { std.sys.Process } {
+    let open = move running
+    if !(s.git_choice is .Some(c) && c.action == open.action && c.root == open.root && c.loading) { drop_choice(move open); return .None }
+    if !open.ask.pump() { return .Some(move open) }
+    let RunningChoice { action, root, ask } = move open
+    s.finish_git_choice(action, root, vena.GitText.finish(move ask))
+    .None
+}
+
+priv fn drop_history(move running: RunningHistory) needs { std.sys.Process } {
+    let RunningHistory { ask, .. } = move running
+    vena.GitText.drop(move ask)
+}
+
+priv fn step_history(mut s: App, move running: RunningHistory) -> Option<RunningHistory> needs { std.sys.Process } {
+    let open = move running
+    if !(s.git_history is .Some(h) && h.key == open.key) { drop_history(move open); return .None }
+    if !open.ask.pump() { return .Some(move open) }
+    let RunningHistory { key, ask } = move open
+    s.git_history_finished(key, vena.GitText.finish(move ask))
+    .None
+}
+
+priv fn drop_blame(move running: RunningBlame) needs { std.sys.Process } {
+    let RunningBlame { ask, .. } = move running
+    vena.GitBlameAsk.drop(move ask)
+}
+
+priv fn step_blame(mut s: App, wanted: Option<BlameKey>, move running: RunningBlame) -> Option<RunningBlame> needs { std.sys.Process, std.sys.Clock } {
+    let open = move running
+    if wanted != .Some(open.key.clone()) { drop_blame(move open); return .None }
+    if !open.ask.pump() { return .Some(move open) }
+    let RunningBlame { key, ask } = move open
+    let lines = vena.git_blame_parse(vena.GitBlameAsk.finish(move ask) ?? "")
+    s.git_blame_now = std.sys.Clock.wall().ns / 1_000_000_000
+    s.blame_store(move key, move lines)
+    .None
+}
+
+priv fn start_blame(mut s: App, move key: BlameKey) -> Option<RunningBlame> needs { std.sys.Process } {
+    let d = s.docs[s.at]
+    let contents: Option<str> = if d.dirty() {
+        let encoded = if d.ends is .Crlf { d.code.text.replace("\n", "\r\n") } else { d.code.text.clone() }
+        .Some(if d.bom { "\u{FEFF}$encoded" } else { encoded })
+    } else { .None }
+    let ask = vena.GitBlameAsk.start(key.root, key.path, contents, key.first + 1, key.last) catch {
+        std.sys.IoError { .. } => { s.blame_store(move key, []); return .None },
+    }
+    .Some(RunningBlame { key: move key, ask: move ask })
+}
+
+priv fn start_git(mut s: App, move req: GitRequest) -> Option<RunningGit> needs { std.sys.Process, std.sys.Fs } {
+    if req.head.is_some() && req.head != vena.git_head_stamp(req.root) {
+        s.git_finished(req, .Some("HEAD changed on disk. Review Source Control and try again."))
+        return .None
+    }
+    let job = vena.GitJob.start(req.root, req.args, req.input) catch {
+        std.sys.IoError { .. } => { s.git_finished(req, .Some("Git couldn't be started")); return .None },
+    }
+    .Some(RunningGit { req: move req, job: move job })
+}
+
+priv fn step_git(mut s: App, move running: RunningGit) -> Option<RunningGit> needs { std.sys.Process, std.sys.Fs } {
+    let opened = move running
+    if !opened.job.pump() { return .Some(move opened) }
+    let RunningGit { req, job } = move opened
+    let error = vena.GitJob.finish(move job)
+    if error is .None && !req.after.is_empty() && req.generation == s.git_generation {
+        let next = GitRequest { args: req.after.clone(), after: [], head: .None, ..req }
+        return start_git(mut s, move next)
+    }
+    s.git_finished(req, error)
+    .None
+}
+
 /// The weights of OpenMono, in slot order from APP_MONO.
 priv const WEIGHTS: [str; 4] = ["Regular", "Medium", "SemiBold", "Bold"]
 /// Installed mono families, tried in order when no OpenMono is installed.
@@ -112,6 +213,22 @@ pub fn main() -> u8 {
         defer Servers.close(move servers)
         let git: Option<vena.GitAsk> = .None
         defer if move git is .Some(g) { vena.GitAsk.drop(move g) }
+        let git_at: u64 = 0
+        let write: Option<RunningGit> = .None
+        defer if move write is .Some(run) { let RunningGit { job, .. } = move run; vena.GitJob.drop(move job) }
+        let blame: Option<RunningBlame> = .None
+        defer if move blame is .Some(run) { drop_blame(move run) }
+        let blame_key: Option<BlameKey> = .None
+        let blame_at: u64 = 0
+        let details: Option<vena.GitText> = .None
+        defer if move details is .Some(ask) { vena.GitText.drop(move ask) }
+        let detail_oid = ""
+        let history: Option<RunningHistory> = .None
+        defer if move history is .Some(run) { drop_history(move run) }
+        let choices: Option<RunningChoice> = .None
+        defer if move choices is .Some(run) { drop_choice(move run) }
+        let gutter: Option<RunningGutter> = .None
+        defer if move gutter is .Some(run) { drop_gutter(move run) }
         let asked: vena.Ask = .Folder
         let running = true
         let started = false
@@ -121,7 +238,7 @@ pub fn main() -> u8 {
         while running {
             let host = r.window_handle(ui.app.MAIN)
             let busy = !s.index.done || (!s.seek.is_empty() && !s.search.done)
-            let looks = picker is .Some(_) || git is .Some(_) || (!s.terms.is_empty() && std.os.target() is .Windows)
+            let looks = picker.is_some() || git.is_some() || write.is_some() || blame.is_some() || blame_at != 0 || details.is_some() || history.is_some() || choices.is_some() || gutter.is_some() || (!s.terms.is_empty() && std.os.target() is .Windows)
             r.set_idle_wait_ms(if busy { 0 } else if looks { LOOK_MS } else { servers.rest_ms(s.now, REST_MS) })
             let fds = shells.fds()
             let title = if s.at < s.docs.len() { "${s.docs[s.at].name} - Vena" } else { "Vena" }
@@ -190,20 +307,109 @@ pub fn main() -> u8 {
             }
 
             if servers.step(mut s) { r.invalidate(ui.app.MAIN) }
+            if std.mem.replace(mut write, .None) is .Some(run) {
+                let next = step_git(mut s, move run)
+                if std.mem.replace(mut write, move next) is .Some(extra) { let RunningGit { job, .. } = move extra; vena.GitJob.drop(move job) }
+                if write is .None { r.invalidate(ui.app.MAIN) }
+            }
+            if write is .None && std.mem.replace(mut s.git_pending, .None) is .Some(req) {
+                let next = start_git(mut s, move req)
+                if std.mem.replace(mut write, move next) is .Some(extra) { let RunningGit { job, .. } = move extra; vena.GitJob.drop(move job) }
+                r.invalidate(ui.app.MAIN)
+            }
             if std.mem.replace(mut git, .None) is .Some(g) {
                 let open = move g
-                if open.pump() {
+                if git_at != s.git_generation || s.git_running is .Some(_) {
+                    vena.GitAsk.drop(move open)
+                    s.git_old = true
+                } else if open.pump() {
                     s.tint(vena.GitAsk.finish(move open) ?? vena.Git { marks: Map.new() })
+                    s.git_checked = true
+                    s.git_operation = if s.git_root.is_empty() { .None } else { vena.git_operation(s.git_root) }
+                    s.git_head_stamp = if s.git_root.is_empty() { .None } else { vena.git_head_stamp(s.git_root) }
                     r.invalidate(ui.app.MAIN)
                 } else if std.mem.replace(mut git, .Some(move open)) is .Some(old) { vena.GitAsk.drop(move old) }
-            } else if !s.folder.is_empty() && (s.git_old || (typed && s.now > looked + 2_000_000_000)) {
+            } else if s.git_running is .None && !s.folder.is_empty() && (s.git_old || (typed && s.now > looked + 2_000_000_000)) {
                 s.git_old = false
                 typed = false
                 looked = s.now
+                git_at = s.git_generation
                 let made: Option<vena.GitAsk> = try vena.GitAsk.start(s.folder)
                 if move made is .Some(g) { if std.mem.replace(mut git, .Some(move g)) is .Some(old) { vena.GitAsk.drop(move old) } }
             }
 
+            let wanted = s.blame_key()
+            if wanted != blame_key {
+                blame_key = wanted.clone()
+                blame_at = if wanted is .Some(key) && !s.blame_cached(key) { s.now + 80_000_000 } else { 0 }
+            }
+            if std.mem.replace(mut blame, .None) is .Some(run) {
+                let next = step_blame(mut s, wanted, move run)
+                if std.mem.replace(mut blame, move next) is .Some(extra) { drop_blame(move extra) }
+                if blame is .None { r.invalidate(ui.app.MAIN) }
+            }
+            if blame is .None && blame_at != 0 && s.now >= blame_at && wanted is .Some(key) {
+                blame_at = 0
+                let next = start_blame(mut s, key.clone())
+                if std.mem.replace(mut blame, move next) is .Some(extra) { drop_blame(move extra) }
+            }
+            if std.mem.replace(mut details, .None) is .Some(ask) {
+                let open = move ask
+                if !(s.git_detail is .Some(d) && d.line.oid == detail_oid) { vena.GitText.drop(move open) }
+                else if open.pump() {
+                    s.git_detail_result(vena.GitText.finish(move open) ?? "")
+                    r.invalidate(ui.app.MAIN)
+                } else if std.mem.replace(mut details, .Some(move open)) is .Some(old) { vena.GitText.drop(move old) }
+            } else if s.git_detail is .Some(d) && d.body.is_none() {
+                detail_oid = d.line.oid.clone()
+                let args: Vec<str> = if d.from_history {
+                    ["show", "--no-ext-diff", "--diff-merges=first-parent", "--name-only", "-z", "--format=%aI%x00%B%x00", detail_oid.clone()]
+                } else { ["show", "-s", "--format=%aI%x00%B", detail_oid.clone()] }
+                let ask: Option<vena.GitText> = try vena.GitText.start(d.root, args)
+                if move ask is .Some(open) {
+                    if std.mem.replace(mut details, .Some(move open)) is .Some(old) { vena.GitText.drop(move old) }
+                } else { s.git_detail_result(""); r.invalidate(ui.app.MAIN) }
+            }
+            if std.mem.replace(mut history, .None) is .Some(run) {
+                let next = step_history(mut s, move run)
+                if std.mem.replace(mut history, move next) is .Some(extra) { drop_history(move extra) }
+                if history.is_none() { r.invalidate(ui.app.MAIN) }
+            } else if s.git_history is .Some(h) && !h.ready {
+                let key = h.key.clone()
+                let ask: Option<vena.GitText> = try vena.GitText.start(key.root, history_words(key))
+                if move ask is .Some(open) {
+                    if std.mem.replace(mut history, .Some(RunningHistory { key: move key, ask: move open })) is .Some(old) { drop_history(move old) }
+                } else { s.git_history_finished(key, .None); r.invalidate(ui.app.MAIN) }
+            }
+
+            if std.mem.replace(mut choices, .None) is .Some(run) {
+                let next = step_choice(mut s, move run)
+                if std.mem.replace(mut choices, move next) is .Some(extra) { drop_choice(move extra) }
+                if choices.is_none() { r.invalidate(ui.app.MAIN) }
+            } else if s.git_choice is .Some(c) && c.loading {
+                let action = c.action
+                let root = c.root.clone()
+                if action is .OpenRepository {
+                    s.git_choice = .Some(GitChoice { action, root: root.clone(), rows: s.repositories() })
+                    r.invalidate(ui.app.MAIN)
+                } else {
+                    let ask: Option<vena.GitText> = try vena.GitText.start(root, git_choice_words(action))
+                    if move ask is .Some(open) {
+                        if std.mem.replace(mut choices, .Some(RunningChoice { action, root: move root, ask: move open })) is .Some(old) { drop_choice(move old) }
+                    } else { s.finish_git_choice(action, root, .None); r.invalidate(ui.app.MAIN) }
+                }
+            }
+            let ink = s.gutter_key()
+            if std.mem.replace(mut gutter, .None) is .Some(run) {
+                let next = step_gutter(mut s, ink, move run)
+                if std.mem.replace(mut gutter, move next) is .Some(extra) { drop_gutter(move extra) }
+                if gutter.is_none() { r.invalidate(ui.app.MAIN) }
+            } else if ink is .Some(key) && !(s.git_gutter is .Some(old) && old.key == key) {
+                let ask: Option<vena.GitText> = try vena.GitText.start(key.root, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "-U0", key.oid.clone(), "--", key.path.clone()])
+                if move ask is .Some(open) {
+                    if std.mem.replace(mut gutter, .Some(RunningGutter { key: key.clone(), ask: move open })) is .Some(old) { drop_gutter(move old) }
+                } else { s.git_gutter = .Some(GutterPage { key: key.clone(), runs: [] }) }
+            }
             if !s.index.done {
                 s.index.step(40)
                 if s.list is .Some(_) { s.fill(); r.invalidate(ui.app.MAIN) }

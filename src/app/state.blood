@@ -7,7 +7,7 @@ pub enum Side { Files, Search, Problems, Source }
 struct Places { title: str, list: Vec<vena.Place> }
 
 @derive(Copy, Eq)
-pub enum List { Files, Commands, Line }
+pub enum List { Files, Commands, Line, Remotes }
 
 /// What waits until the unsaved files are dealt with.
 @derive(Eq)
@@ -41,6 +41,23 @@ pub enum Msg {
     GitStageAll
     GitUnstageAll
     GitCommit
+    GitRun(GitAction)
+    GitActions(f32, f32)
+    GitSyncAnswer(bool)
+    GitAbortAnswer(bool)
+    GitConflictChoice(vena.ConflictChoice)
+    GitChoiceText(str, bool)
+    GitChoiceMark(bool)
+    GitChoiceTake(Option<u64>)
+    GitLineDetails
+    GitLineDiff
+    GitHistoryToggle
+    GitHistoryRange(HistoryRange)
+    GitHistoryPage(bool)
+    GitHistoryPick(u64)
+    GitHistoryDiff(u64)
+    GitDetailFiles(bool)
+    GitRevertCommit
     GitRevertYes
     GitRevertNo
     GitRow(u64)
@@ -56,6 +73,7 @@ pub enum Msg {
     DiffScrollTo(f32, vena.DiffPane)
     DiffHot(bool)
     DiffHunk(u64)
+    DiffStageHunk(u64)
     DiffRevert
     DiffStage
     GitOver(Option<u64>)
@@ -110,6 +128,7 @@ pub struct GitSlot {
     pub header: bool = false,
     pub folder: bool = false,
     pub staged: bool = false,
+    pub merge: bool = false,
     pub open: bool = true,
     pub file: u64 = 0,
     pub depth: u64 = 0,
@@ -220,6 +239,29 @@ pub struct App {
     git_root: str = ""
     git_ahead: u64 = 0
     git_behind: u64 = 0
+    git_oid: str = ""
+    git_upstream: str = ""
+    git_upstream_remote: str = ""
+    git_upstream_ref: str = ""
+    git_remotes: Vec<str> = []
+    git_pending: Option<GitRequest> = .None
+    git_running: Option<GitAction> = .None
+    git_generation: u64 = 0
+    git_checked: bool = false
+    git_head_stamp: Option<vena.GitHeadStamp> = .None
+    git_fetched_at: Option<u64> = .None
+    git_gutter_epoch: u64 = 0
+    git_gutter: Option<GutterPage> = .None
+    git_operation: vena.GitOperation = .None
+    git_sync_confirm: bool = false
+    git_abort_confirm: bool = false
+    git_conflict: Option<ConflictView> = .None
+    git_choice: Option<GitChoice> = .None
+    git_blame_on: bool = true
+    git_blame_now: i64 = 0
+    git_blame_pages: Vec<BlamePage> = []
+    git_detail: Option<GitDetail> = .None
+    git_history: Option<HistoryView> = .None
     git_message: str = ""
     git_sel: u64 = 0
     git_slide: f32 = 0.0

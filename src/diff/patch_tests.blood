@@ -1,0 +1,111 @@
+namespace vena
+
+test "hunk patch covers each hunk with neighbouring context" {
+    let d = Diff.of(DiffSpec {
+        key: "k", title: "a.txt", root: "/repo", path: "a.txt",
+        old_text: "a\nb\nc\nd\n", new_text: "a\nB\nc\nD\ne\n",
+        old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    if d.hunk_patch(0) is .Some(first) {
+        assert first == "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"
+    } else { assert false }
+    if d.hunk_patch(1) is .Some(second) {
+        assert second == "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -3,2 +3,3 @@\n c\n-d\n+D\n+e\n"
+    } else { assert false }
+    assert d.hunk_patch(2) is .None
+}
+
+test "hunk patch handles pure insertion and deletion" {
+    let ins = Diff.of(DiffSpec {
+        key: "k", title: "b.txt", root: "/repo", path: "b.txt",
+        old_text: "a\n", new_text: "x\na\n", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    if ins.hunk_patch(0) is .Some(p) {
+        assert p == "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1,1 +1,2 @@\n+x\n a\n"
+    } else { assert false }
+    let del = Diff.of(DiffSpec {
+        key: "k", title: "c.txt", root: "/repo", path: "c.txt",
+        old_text: "a\nb\nc\n", new_text: "a\nc\n", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    if del.hunk_patch(0) is .Some(p) {
+        assert p == "diff --git a/c.txt b/c.txt\n--- a/c.txt\n+++ b/c.txt\n@@ -1,3 +1,2 @@\n a\n-b\n c\n"
+    } else { assert false }
+}
+
+test "hunk patch is staged from HEAD to index" {
+    let d = Diff.of(DiffSpec {
+        key: "k", title: "a.txt", root: "/repo", path: "a.txt",
+        old_text: "a\nb\n", new_text: "a\nB\n", old_label: "HEAD", new_label: "Index", kind: .Staged,
+    })
+    if d.hunk_patch(0) is .Some(p) {
+        assert p == "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
+    } else { assert false }
+}
+
+test "hunk patch keeps spaces and unicode in the path" {
+    let spaced = Diff.of(DiffSpec {
+        key: "k", title: "my file.txt", root: "/repo", path: "my file.txt",
+        old_text: "a\n", new_text: "b\n", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    if spaced.hunk_patch(0) is .Some(p) {
+        assert p == "diff --git a/my file.txt b/my file.txt\n--- a/my file.txt\t\n+++ b/my file.txt\t\n@@ -1,1 +1,1 @@\n-a\n+b\n"
+    } else { assert false }
+    let uni = Diff.of(DiffSpec {
+        key: "k", title: "naïve/文.txt", root: "/repo", path: "naïve/文.txt",
+        old_text: "a\n", new_text: "b\n", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    assert uni.hunk_patch(0) is .Some(_)
+}
+
+test "hunk patch rejects what it cannot apply safely" {
+    let plain = Diff.of(DiffSpec {
+        key: "k", title: "a.txt", root: "/repo", path: "a.txt",
+        old_text: "a\n", new_text: "b\n", old_label: "Index", new_label: "Working Tree",
+    })
+    assert plain.hunk_patch(0) is .None
+    let untracked = Diff.of(DiffSpec {
+        key: "k", title: "n.txt", root: "/repo", path: "n.txt",
+        old_text: "", new_text: "a\n", old_label: "Empty", new_label: "Working Tree", kind: .Working, untracked: true,
+    })
+    assert untracked.hunk_patch(0) is .None
+    let renamed = Diff.of(DiffSpec {
+        key: "k", title: "new.txt", root: "/repo", path: "new.txt", from: "old.txt",
+        old_text: "a\n", new_text: "b\n", old_label: "HEAD", new_label: "Index", kind: .Staged,
+    })
+    assert renamed.hunk_patch(0) is .None
+    let added = Diff.of(DiffSpec {
+        key: "k", title: "n.txt", root: "/repo", path: "n.txt",
+        old_text: "", new_text: "a\n", old_label: "HEAD", new_label: "Index", kind: .Staged,
+    })
+    assert added.hunk_patch(0) is .None
+    let deleted = Diff.of(DiffSpec {
+        key: "k", title: "n.txt", root: "/repo", path: "n.txt",
+        old_text: "a\n", new_text: "", old_label: "Index", new_label: "Empty", kind: .Working,
+    })
+    assert deleted.hunk_patch(0) is .None
+    let newline_path = Diff.of(DiffSpec {
+        key: "k", title: "x", root: "/repo", path: "bad\nname",
+        old_text: "a\n", new_text: "b\n", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    assert newline_path.hunk_patch(0) is .None
+    let quoted_path = Diff.of(DiffSpec {
+        key: "k", title: "x", root: "/repo", path: "say \"hi\".txt",
+        old_text: "a\n", new_text: "b\n", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    assert quoted_path.hunk_patch(0) is .None
+}
+
+test "hunk patch rejects context that reaches a missing final newline" {
+    let tail = Diff.of(DiffSpec {
+        key: "k", title: "a.txt", root: "/repo", path: "a.txt",
+        old_text: "a\nb", new_text: "a\nB", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    assert tail.hunk_patch(0) is .None
+    let head = Diff.of(DiffSpec {
+        key: "k", title: "a.txt", root: "/repo", path: "a.txt",
+        old_text: "a\nb\nc\nd\ne", new_text: "A\nb\nc\nd\ne", old_label: "Index", new_label: "Working Tree", kind: .Working,
+    })
+    if head.hunk_patch(0) is .Some(p) {
+        assert p == "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n-a\n+A\n b\n c\n d\n"
+    } else { assert false }
+}

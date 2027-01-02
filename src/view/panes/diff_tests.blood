@@ -71,7 +71,8 @@ test "borders and diff divider show drag hover" {
         t.event(.Move { x: 500.0, y: 200.0 })
         assert !t.app.side_hot && t.app.pointer == .Default
         let p = t.app.pane()
-        let row_w = p.w - 14.0 - 22.0
+        let .Some(before_diff) = t.doc().diff else { assert false; return }
+        let row_w = p.w - 14.0 - diff_gutter(before_diff)
         let left = std.num.clamp(row_w * 0.5, 40.0, std.num.max(row_w - 47.0, 40.0))
         let x = 260.0 + left + 3.5
         let y = BAR_H + vena.DIFF_HEAD_H + 10.0

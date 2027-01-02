@@ -1,0 +1,57 @@
+namespace vena.app
+
+fn git_history_header(s: App, mut v: ui.View<Msg>, h: HistoryView) {
+    let l = s.look
+    let name = if !h.key.path.is_empty() { "Timeline: ${vena.base(h.key.path)}" } else {
+        match h.key.range { .All => "History", .Incoming => "Incoming", .Outgoing => "Outgoing" }
+    }
+    let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
+    v.row("history-head", ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 2.0, style }) { mut v =>
+        v.text_box("title", name, .Fill, .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_SEMIBOLD))
+        if h.key.page > 0 { mark(mut v, l, "newer", "Newer commits", "chevron.left", false, .GitHistoryPage(false)) }
+        if h.more { mark(mut v, l, "older", "Older commits", "chevron.right", false, .GitHistoryPage(true)) }
+        if h.key.path.is_empty() && h.key.range is .All {
+            let st = words(mut v, l.soft, 11.0, ui.FACE_MEDIUM)
+            if s.git_ahead > 0 { v.button_styled("outgoing", "↑${s.git_ahead}", st, .GitHistoryRange(.Outgoing)); v.describe(0u8, "Show outgoing commits") }
+            if s.git_behind > 0 { v.button_styled("incoming", "↓${s.git_behind}", st, .GitHistoryRange(.Incoming)); v.describe(0u8, "Show incoming commits") }
+        } else if h.key.range != .All {
+            mark(mut v, l, "all", "Show all commits", "list.bullet", false, .GitHistoryRange(.All))
+        }
+    }
+}
+
+fn git_history_row(s: App, mut v: ui.View<Msg>, h: HistoryView, i: u64) {
+    let row = h.rows[i]
+    let l = s.look
+    let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.lit), radius: 6.0 })
+    v.row_ix(i, ui.Box { h: .Fixed(ROW_H), align: .Center, gap: 7.0, style }) { mut v =>
+        v.on_click(.GitHistoryPick(i))
+        if i < h.lanes.len() { git_graph_row(mut v, l, h, i) }
+        else { v.system_symbol("commit", "circle.fill", 13.0, 7.0, 1u8, .Color { color: l.accent }) }
+        v.text_box("subject", row.subject, .Fill, .Fixed(16.0), words(mut v, l.ink, 11.5, ui.FACE_REGULAR))
+        let short = row.oid[0..std.num.min(7, row.oid.len())]
+        v.text("ref", short, words(mut v, l.quiet, 10.0, ui.FACE_REGULAR))
+    }
+}
+
+priv fn graph_x(lane: u64) -> f32 { 5.0 + std.num.min(lane, 3).to_f32() * 7.0 }
+
+priv fn git_graph_row(mut v: ui.View<Msg>, l: Look, h: HistoryView, i: u64) {
+    let current = h.lanes[i]
+    let stroke = ui.canvas.StrokeStyle { ink: ui.Color.with_alpha(l.accent, 0.65), width: 1.0 }
+    let center = graph_x(current.dot)
+    let middle = ROW_H * 0.5
+    let incoming: Vec<(u64, u64)> = if i > 0 { h.lanes[i - 1].edges.clone() } else { [] }
+    let edges = current.edges.clone()
+    v.canvas("lanes", ui.Size { w: 32.0, h: ROW_H }) { mut ctx, _ =>
+        for (_, to) in incoming {
+            let x = graph_x(to)
+            ctx.line(ui.canvas.Pt { x, y: 0.0 }, ui.canvas.Pt { x, y: middle }, stroke)
+        }
+        for (from, to) in edges {
+            let x = graph_x(from)
+            ctx.line(ui.canvas.Pt { x, y: middle }, ui.canvas.Pt { x: graph_x(to), y: ROW_H }, stroke)
+        }
+        ctx.line(ui.canvas.Pt { x: center, y: middle - 2.0 }, ui.canvas.Pt { x: center, y: middle + 2.0 }, ui.canvas.StrokeStyle { width: 5.0, ink: l.accent })
+    }
+}

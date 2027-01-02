@@ -1,0 +1,107 @@
+namespace vena
+
+pub struct GitBlameLine {
+    pub row: u64
+    pub oid: str
+    pub author: str
+    pub time: i64
+    pub subject: str
+    pub path: str = ""
+}
+
+priv struct BlameRecord {
+    oid: str = ""
+    row: u64 = 0
+    author: str = ""
+    time: i64 = 0
+    subject: str = ""
+    path: str = ""
+    header: bool = false
+}
+
+// Parses `git blame --line-porcelain` output. Each record starts with a
+// header line and ends at its TAB-prefixed source line. A record without a
+// header or terminator is incomplete and is dropped.
+pub fn git_blame_parse(text: str) -> Vec<GitBlameLine> {
+    let out: Vec<GitBlameLine> = []
+    let rec = BlameRecord {}
+    for line in std.text.lines(text) {
+        if line.starts_with("\t") {
+            if rec.header { out.push(blame_line(rec)) }
+            rec = BlameRecord {}
+        } else if blame_starts_record(line) {
+            rec = BlameRecord {}
+            if blame_header(line) is .Some(next) { rec = next }
+        } else if rec.header {
+            blame_field(mut rec, line)
+        }
+    }
+    out
+}
+
+priv fn blame_starts_record(line: str) -> bool {
+    let parts = std.text.splitn(line, " ", 2)
+    parts.len() > 0 && blame_oid(parts[0])
+}
+
+priv fn blame_header(line: str) -> Option<BlameRecord> {
+    let parts = std.text.splitn(line, " ", 4)
+    if parts.len() < 3 || !blame_oid(parts[0]) { return .None }
+    let final: Option<u64> = try std.num.parse_u64(parts[2])
+    let .Some(n) = final else { return .None }
+    if n == 0 { return .None }
+    .Some(BlameRecord { oid: parts[0].clone(), row: n - 1, header: true })
+}
+
+priv fn blame_field(mut rec: BlameRecord, line: str) {
+    let author: Option<str> = try std.text.strip_prefix(line, "author ")
+    if author is .Some(name) {
+        rec.author = name
+        return
+    }
+    let summary: Option<str> = try std.text.strip_prefix(line, "summary ")
+    if summary is .Some(subject) {
+        rec.subject = subject
+        return
+    }
+    let when: Option<str> = try std.text.strip_prefix(line, "author-time ")
+    if when is .Some(text) {
+        let time: Option<i64> = try std.num.parse_i64(text)
+        rec.time = time ?? 0
+        return
+    }
+    let path: Option<str> = try std.text.strip_prefix(line, "filename ")
+    if path is .Some(name) && !name.starts_with("\"") { rec.path = name }
+}
+
+priv fn blame_line(rec: BlameRecord) -> GitBlameLine {
+    if blame_zero(rec.oid) {
+        return GitBlameLine { row: rec.row, oid: "", author: "", time: 0, subject: "" }
+    }
+    GitBlameLine {
+        row: rec.row,
+        oid: rec.oid.clone(),
+        author: rec.author.clone(),
+        time: rec.time,
+        subject: rec.subject.clone(),
+        path: rec.path.clone(),
+    }
+}
+
+priv fn blame_oid(s: str) -> bool {
+    if s.len() != 40 && s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let digit = b >= '0' && b <= '9'
+        let letter = b >= 'a' && b <= 'f'
+        if !digit && !letter { return false }
+    }
+    true
+}
+
+priv fn blame_zero(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) != '0' { return false }
+    }
+    true
+}

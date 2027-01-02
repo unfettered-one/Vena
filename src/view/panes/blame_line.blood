@@ -1,0 +1,29 @@
+/// The quiet note that sits after the end of a line.
+namespace vena.app
+
+/// The gap between the visible end of a line and its note, in points.
+priv const BLAME_GAP: f32 = 24.0
+/// The least room, in points, the note needs to the right of the line end.
+priv const BLAME_MIN_W: f32 = 120.0
+/// The size of the note's text.
+priv const BLAME_SIZE: f32 = 11.5
+
+/// Where a line's note starts, after its visible end, or `None` when the pane is too narrow for it.
+/// `skip` is the number of columns the pane is scrolled by.
+fn blame_line_x(c: vena.Code, row: u64, p: vena.Pane, skip: u64) -> Option<f32> {
+    let (_, b) = c.line(row)
+    let end = vena.GUTTER + (std.num.max(c.col_of(b), skip) - skip).to_f32() * p.cw
+    let x = end + BLAME_GAP
+    if p.w - x < BLAME_MIN_W { return .None }
+    .Some(x)
+}
+
+/// Draws a note at `x` in the line's fixed row. It is one line, clipped by the pane, and adds no height.
+fn draw_line_blame(mut v: ui.View<Msg>, l: Look, label: str, x: f32) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.lit), pressed_bg: .Some(l.lit), color: .Some(l.faint), font: app_font(BLAME_SIZE, ui.FACE_REGULAR) })
+    v.row("blame", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("s", .Fixed(x), .Fill)
+        v.button_box("note", label, .Hug, .Fixed(vena.LINE_H), st, .GitLineDetails)
+        v.describe(0u8, "Show line commit details")
+    }
+}

@@ -1,0 +1,136 @@
+namespace vena.app
+
+@derive(Eq)
+struct BlameKey { root: str, oid: str, path: str, stamp: Option<vena.Stamp>, revision: u64, first: u64, last: u64 }
+
+struct BlamePage { key: BlameKey, lines: Vec<vena.GitBlameLine> }
+
+struct GitDetail {
+    root: str
+    path: str
+    line: vena.GitBlameLine
+    date: str = ""
+    body: Option<str> = .None
+    files: Vec<str> = []
+    file_at: u64 = 0
+    from_history: bool = false
+}
+
+const DETAIL_FILES: u64 = 7
+
+fn App.git_detail_files(mut s: App, forward: bool) {
+    let .Some(detail) = s.git_detail.clone() else { return }
+    let at = if forward { detail.file_at + DETAIL_FILES } else { detail.file_at.saturating_sub(DETAIL_FILES) }
+    if at < detail.files.len() { s.git_detail = .Some(GitDetail { file_at: at, ..detail }) }
+}
+
+priv const BLAME_PAGE_ROWS: u64 = 64
+priv const BLAME_PAGES: u64 = 8
+priv const BLAME_FILE_BYTES: u64 = 1_048_576
+
+fn git_relative(root: str, path: str) -> str {
+    let relative = vena.inside(root, path)
+    if relative == path || relative == "." || relative == ".." || relative.starts_with("../") || relative.starts_with("..\\") { return "" }
+    if std.os.target() is .Windows { relative.replace("\\", "/") } else { relative }
+}
+
+fn App.blame_key(s: App) -> Option<BlameKey> {
+    if !s.git_blame_on || s.git_oid.is_empty() || s.git_root.is_empty() || s.at >= s.docs.len() { return .None }
+    let d = s.docs[s.at]
+    let c = d.code
+    if d.diff is .Some(_) || d.path.is_empty() || c.text.is_empty() || c.text.len() > BLAME_FILE_BYTES { return .None }
+    let path = git_relative(s.git_root, d.path)
+    if path.is_empty() { return .None }
+    let rows = c.starts.len() - (if c.text.ends_with("\n") { 1 } else { 0 })
+    let row = c.row_of(c.caret)
+    if row >= rows { return .None }
+    let first = row / BLAME_PAGE_ROWS * BLAME_PAGE_ROWS
+    .Some(BlameKey { root: s.git_root.clone(), oid: s.git_oid.clone(), path, stamp: d.stamp, revision: c.revision, first, last: std.num.min(first + BLAME_PAGE_ROWS, rows) })
+}
+
+fn App.blame_cached(s: App, key: BlameKey) -> bool {
+    for page in s.git_blame_pages { if page.key == key { return true } }
+    false
+}
+
+fn App.blame_store(mut s: App, move key: BlameKey, move lines: Vec<vena.GitBlameLine>) {
+    if s.git_blame_pages.len() >= BLAME_PAGES { let _ = s.git_blame_pages.remove(0) catch { NotFound { .. } => return } }
+    s.git_blame_pages.push(BlamePage { key: move key, lines: move lines })
+}
+
+fn App.active_blame(s: App) -> Option<vena.GitBlameLine> {
+    let .Some(key) = s.blame_key() else { return .None }
+    let c = s.docs[s.at].code
+    let row = c.row_of(c.caret)
+    for page in s.git_blame_pages {
+        if page.key != key { continue }
+        for line in page.lines { if line.row == row { return .Some(line.clone()) } }
+        break
+    }
+    .None
+}
+
+fn App.blame_text(s: App, info: vena.GitBlameLine, compact: bool) -> str {
+    blame_label(info.oid, info.author, info.time, info.subject, s.git_blame_now, compact)
+}
+
+fn App.show_line_details(mut s: App) {
+    let .Some(line) = s.active_blame() else { return }
+    let .Some(key) = s.blame_key() else { return }
+    if line.oid.is_empty() { return }
+    let path = if line.path.is_empty() { key.path.clone() } else { line.path.clone() }
+    s.git_detail = .Some(GitDetail { root: key.root.clone(), path, line: move line })
+}
+
+fn App.open_line_diff(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+    let .Some(detail) = std.mem.replace(mut s.git_detail, .None) else { return }
+    s.open_commit_diff(detail.root, detail.line.oid, detail.path, mut cmds)
+}
+
+fn App.open_history_diff(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+    let .Some(detail) = s.git_detail.clone() else { return }
+    if i >= detail.files.len() { return }
+    s.git_detail = .None
+    s.open_commit_diff(detail.root, detail.line.oid, detail.files[i], mut cmds)
+}
+
+fn App.confirm_revert_commit(mut s: App) {
+    let .Some(detail) = s.git_detail.clone() else { return }
+    if detail.root != s.git_root || !detail.from_history || s.git_conflicts() || s.git_operation != .None || s.unsaved() > 0 {
+        s.say("Finish the current changes before reverting a commit")
+        return
+    }
+    s.git_detail = .None
+    s.git_choice = .Some(GitChoice { action: .RevertCommit, root: detail.root, value: detail.line.oid })
+}
+
+fn App.git_detail_result(mut s: App, output: str) {
+    let .Some(detail) = std.mem.replace(mut s.git_detail, .None) else { return }
+    let fields = output.split("\0")
+    if fields.len() < 2 {
+        s.git_detail = .Some(GitDetail { body: .Some("Commit message unavailable"), ..detail })
+        return
+    }
+    let files: Vec<str> = []
+    for i in 3..fields.len() {
+        let path = if i == 3 { std.text.strip_prefix(fields[i], "\n") ?? fields[i].clone() } else { fields[i].clone() }
+        if !path.is_empty() { files.push(move path) }
+    }
+    s.git_detail = .Some(GitDetail { date: fields[0].clone(), body: .Some(fields[1].trim().clone()), files: move files, ..detail })
+}
+
+fn App.open_commit_diff(mut s: App, root: str, oid: str, path: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+    let short = oid[0..std.num.min(oid.len(), 8)]
+    let title = "${vena.base(path)} ($short)"
+    let key = "commit|$root|$oid|$path"
+    for i in 0..s.docs.len() {
+        if s.docs[i].diff is .Some(d) && d.key == key { s.show(i); cmds.focus(code_id()); return }
+    }
+    let old: Option<str> = vena.git_blob(root, "$oid^1:$path")
+    let new: Option<str> = vena.git_blob(root, "$oid:$path")
+    if old.is_none() && new.is_none() { s.say("No text changes found for this file in $short"); return }
+    let diff = vena.Diff.of(vena.DiffSpec { key, title: title.clone(), old_text: old ?? "", new_text: new ?? "", old_label: "Parent", new_label: short.clone() })
+    s.docs.push(Doc { name: title.clone(), diff: .Some(move diff) })
+    s.show(s.docs.len() - 1)
+    cmds.focus(code_id())
+}

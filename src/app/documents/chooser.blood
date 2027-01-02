@@ -14,6 +14,7 @@ pub fn App.choices(s: App) -> u64 {
     match s.list {
         .Some(.Files) => s.found.len()
         .Some(.Commands) => s.commands().len()
+        .Some(.Remotes) => s.git_remotes.len()
         _ => 0
     }
 }
@@ -42,6 +43,7 @@ fn App.take(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.
             let all = s.commands()
             if i < all.len() { s.run(COMMANDS[all[i]].0, mut cmds) }
         }
+        .Remotes => if i < s.git_remotes.len() { s.git_publish_to(s.git_remotes[i].clone()) }
         .Line => {
             let parts = s.query.trim().split(":")
             let row = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => return }

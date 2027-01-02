@@ -1,0 +1,224 @@
+namespace vena.app
+
+struct GitRequest {
+    action: GitAction
+    root: str
+    generation: u64
+    args: Vec<str>
+    after: Vec<str> = []
+    message: str = ""
+    input: Option<str> = .None
+    follow: GitAction = .None
+    head: Option<vena.GitHeadStamp> = .None
+}
+
+fn App.remote_action(s: App) -> GitAction {
+    if s.git_oid.is_empty() || s.branch == "(detached)" || s.git_operation != .None { return .None }
+    if !s.git_upstream.is_empty() { return git_remote_action(.Upstream { ahead: s.git_ahead, behind: s.git_behind }) }
+    git_remote_action(if s.git_remotes.is_empty() { .Unavailable } else { .Publishable })
+}
+
+fn App.git_counts(s: App) -> str {
+    let up = if s.git_ahead > 0 { "↑${s.git_ahead}" } else { "" }
+    let down = if s.git_behind > 0 { "↓${s.git_behind}" } else { "" }
+    if up.is_empty() { down } else if down.is_empty() { up } else { "$up $down" }
+}
+
+fn App.git_fetch_label(s: App) -> str {
+    let .Some(at) = s.git_fetched_at else { return "Last fetch unknown" }
+    let minutes = s.now.saturating_sub(at) / 60_000_000_000
+    if minutes == 0 { "Fetched just now" } else { "Fetched ${minutes}m ago" }
+}
+
+fn App.git_action_hint(s: App, action: GitAction) -> str {
+    if action is .Commit && s.git_staged_count() == 0 { return "Stage changes to commit" }
+    if action is .Commit && s.git_message.trim().is_empty() { return "Write a commit message" }
+    if action is .Resolve { return "Open the next file in Merge Changes" }
+    s.git_action_text(action)
+}
+
+fn App.git_conflicts(s: App) -> bool {
+    for f in s.git_files { if f.conflict { return true } }
+    false
+}
+
+fn App.git_conflict_count(s: App) -> u64 {
+    let count: u64 = 0
+    for f in s.git_files { if f.conflict { count += 1 } }
+    count
+}
+
+fn App.primary_git(s: App) -> GitAction {
+    if s.git_root.is_empty() { return if s.folder.is_empty() || !s.git_checked { .None } else { .Init } }
+    if s.git_conflicts() { return .Resolve }
+    if s.git_operation != .None { return .Continue }
+    let changes: GitChanges = if s.git_staged_count() > 0 { .Staged } else if s.git_unstaged_count() > 0 { .Unstaged } else { .Clean }
+    let remote = s.remote_action()
+    if changes is .Clean && remote is .None && !s.git_oid.is_empty() {
+        if s.branch == "(detached)" { return .NewBranch }
+        if s.git_remotes.is_empty() && s.git_upstream.is_empty() { return .AddRemote }
+    }
+    git_primary_action(changes, remote)
+}
+
+fn App.git_action_text(s: App, action: GitAction) -> str {
+    match action {
+        .Commit => "Commit",
+        .Fetch => "Fetch",
+        .Push => "Push ↑${s.git_ahead}",
+        .Pull => "Pull ↓${s.git_behind}",
+        .Sync => "Sync ↑${s.git_ahead} ↓${s.git_behind}",
+        .Publish => "Publish Branch",
+        .Resolve => "Resolve Conflicts",
+        .Continue => "Continue ${git_operation_name(s.git_operation)}",
+        .Abort => "Abort ${git_operation_name(s.git_operation)}",
+        .StageHunk => "Stage Hunk",
+        .UnstageHunk => "Unstage Hunk",
+        .Init => "Initialize Repository", .AddRemote => "Add Remote", .SwitchBranch => "Switch Branch",
+        .NewBranch => "Create Branch", .NewTag => "Create Tag", .Stash => "Stash Changes",
+        .ApplyStash => "Apply Stash", .PopStash => "Pop Stash",
+        .NewWorktree => "Create Worktree", .OpenWorktree => "Open Worktree",
+        .OpenRepository => "Open Repository",
+        .Amend => "Amend Commit", .UndoCommit => "Undo Last Commit", .RevertCommit => "Revert Commit",
+        .None => if s.git_root.is_empty() { "Commit" } else { "Up to date" },
+    }
+}
+
+fn git_busy_text(action: GitAction) -> str {
+    match action {
+        .Commit => "Committing…", .Fetch => "Fetching…", .Push => "Pushing…", .Pull => "Pulling…",
+        .Sync => "Syncing…", .Publish => "Publishing…", _ => "Working…",
+    }
+}
+
+fn App.queue_git(mut s: App, action: GitAction, move args: Vec<str>, move after: Vec<str>, input: Option<str> = .None, follow: GitAction = .None) {
+    if s.git_running is .Some(_) { return }
+    let root = if action is .Init { s.folder.clone() } else { s.git_root.clone() }
+    if root.is_empty() { s.say("Open a Git repository first"); return }
+    s.git_pending = .Some(GitRequest {
+        action, root, generation: s.git_generation,
+        args: move args, after: move after, message: if action is .Commit { s.git_message.clone() } else { "" },
+        input: input.clone(), follow,
+        head: if action is .Fetch || action is .Init { .None } else { s.git_head_stamp.clone() },
+    })
+    s.git_running = .Some(action)
+}
+
+fn App.git_publish_to(mut s: App, remote: str) {
+    if s.remote_action() != .Publish || !s.git_remotes.contains(remote) { return }
+    let branch = s.branch.clone()
+    s.queue_git(.Publish, ["push", "--set-upstream", "--", remote.clone(), "refs/heads/$branch:refs/heads/$branch"], [])
+}
+
+fn App.run_git(mut s: App, action: GitAction) {
+    if s.git_running is .Some(_) { return }
+    if action is .Commit { s.git_commit(); return }
+    if action is .Resolve { s.git_history = .None; s.git_slide = 0.0; s.side = .Source; s.side_on = true; return }
+    if action is .None { return }
+    if action is .Continue { s.git_operation_run(action); return }
+    if action is .Abort { s.git_abort_confirm = s.git_operation != .None; return }
+    if action is .Init { if s.git_checked && s.git_root.is_empty() { s.queue_git(.Init, ["init"], []) }; return }
+    if action is .AddRemote || action is .SwitchBranch || action is .NewBranch || action is .NewTag || action is .Stash || action is .ApplyStash || action is .PopStash || action is .NewWorktree || action is .OpenWorktree || action is .OpenRepository || action is .Amend || action is .UndoCommit {
+        s.open_git_choice(action)
+        return
+    }
+    if action is .Fetch {
+        s.queue_git(action, if s.git_remotes.len() > 1 { ["fetch", "--all"] } else { ["fetch"] }, [])
+        return
+    }
+    if s.git_conflicts() || s.git_operation != .None { s.say("Finish the current Git operation before syncing"); return }
+    if action is .Publish {
+        if s.remote_action() != .Publish { s.say("This branch cannot be published"); return }
+        if s.git_remotes.len() == 1 { s.git_publish_to(s.git_remotes[0].clone()) }
+        else { s.list = .Some(.Remotes); s.mark = 0 }
+        return
+    }
+    if s.git_upstream.is_empty() || s.branch == "(detached)" { s.say("This branch has no upstream"); return }
+    if (action is .Pull || action is .Sync) && s.unsaved() > 0 { s.say("Save open files before pulling changes"); return }
+    let remote = s.git_upstream_remote
+    let target = s.git_upstream_ref
+    if (action is .Push || action is .Sync) && (!s.git_remotes.contains(remote) || !target.starts_with("refs/heads/")) {
+        s.say("The upstream push destination could not be identified")
+        return
+    }
+    let push: Vec<str> = ["push", "--", remote.clone(), "refs/heads/${s.branch}:$target"]
+    match action {
+        .Push => s.queue_git(action, move push, []),
+        .Pull => s.queue_git(action, ["pull", "--ff-only"], []),
+        .Sync => s.git_sync_confirm = true,
+        _ => {},
+    }
+}
+
+fn git_operation_name(operation: vena.GitOperation) -> str {
+    match operation { .Merge => "Merge", .Rebase => "Rebase", .CherryPick => "Cherry-pick", .Revert => "Revert", .None => "Operation" }
+}
+
+fn App.git_operation_run(mut s: App, action: GitAction) {
+    if s.git_operation is .None || (action is .Continue && s.git_conflicts()) { return }
+    let verb = match s.git_operation { .Merge => "merge", .Rebase => "rebase", .CherryPick => "cherry-pick", .Revert => "revert", .None => "" }
+    let flag = if action is .Continue { "--continue" } else { "--abort" }
+    s.queue_git(action, ["-c", "core.editor=true", verb, flag], [])
+}
+
+fn App.answer_git_sync(mut s: App, yes: bool) {
+    if !s.git_sync_confirm { return }
+    s.git_sync_confirm = false
+    if !yes || s.git_conflicts() || s.git_operation != .None || s.git_behind == 0 { return }
+    let remote = s.git_upstream_remote
+    let target = s.git_upstream_ref
+    if !s.git_remotes.contains(remote) || !target.starts_with("refs/heads/") { return }
+    s.queue_git(.Sync, ["pull", "--no-rebase", "--no-edit", "--", remote.clone(), target.clone()], ["push", "--", remote.clone(), "refs/heads/${s.branch}:$target"])
+}
+
+fn App.can_edit_last_commit(s: App) -> bool {
+    !s.git_oid.is_empty() && s.branch != "(detached)" && s.git_operation == .None && !s.git_conflicts()
+        && (s.git_remotes.is_empty() || (!s.git_upstream.is_empty() && s.git_ahead > 0))
+}
+
+fn App.git_actions(mut s: App, x: f32, y: f32) {
+    if s.git_running is .Some(_) || s.git_root.is_empty() { return }
+    let rows: Vec<Option<Command>> = []
+    if s.git_staged_count() > 0 {
+        rows.push(.Some(.GitCommit))
+        if s.git_behind == 0 && !s.git_upstream_remote.is_empty() { rows.push(.Some(.GitCommitPush)) }
+        if s.git_behind > 0 && !s.git_upstream_remote.is_empty() { rows.push(.Some(.GitCommitSync)) }
+    }
+    if s.can_edit_last_commit() { rows.push(.Some(.GitAmend)); rows.push(.Some(.GitUndoCommit)) }
+    if s.git_operation != .None {
+        if !s.git_conflicts() { rows.push(.Some(.GitContinue)) }
+        rows.push(.Some(.GitAbort))
+    }
+    if !s.git_remotes.is_empty() { rows.push(.Some(.GitFetch)) }
+    if s.remote_action() == .Publish { rows.push(.Some(.GitPublish)) }
+    if !s.git_upstream.is_empty() && s.branch != "(detached)" {
+        rows.push(.Some(.GitPull))
+        rows.push(.Some(.GitPush))
+        if s.git_ahead > 0 && s.git_behind > 0 { rows.push(.Some(.GitSync)) }
+    }
+    rows.push(.Some(.GitRefresh))
+    rows.push(.None)
+    rows.push(.Some(.GitSwitchBranch))
+    rows.push(.Some(.GitNewBranch))
+    rows.push(.Some(.GitStash))
+    s.menu = .Some(Popup { x, y, rows: move rows })
+}
+
+fn App.git_finished(mut s: App, req: GitRequest, error: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    if req.generation != s.git_generation { return }
+    s.git_running = .None
+    s.git_done()
+    if error is .Some(why) { s.say(git_note(why)); return }
+    if req.action is .Fetch || req.action is .Pull || req.action is .Sync { s.git_fetched_at = .Some(s.now) }
+    if req.action is .Commit && req.message == s.git_message { s.git_message = "" }
+    if req.action != .Fetch && req.action != .Push && req.action != .Publish && req.action != .AddRemote && req.action != .Init { s.git_docs_reload() }
+    s.say(match req.action {
+        .Commit => "Committed", .Fetch => "Fetched", .Push => "Pushed", .Pull => "Pulled",
+        .Sync => "Synced", .Publish => "Branch published", .StageHunk => "Hunk staged", .UnstageHunk => "Hunk unstaged", _ => "Git finished",
+    })
+    if req.follow != .None {
+        s.git_head_stamp = vena.git_head_stamp(req.root)
+        if req.follow is .Sync { s.git_sync_confirm = true }
+        else { s.run_git(req.follow) }
+    }
+}
