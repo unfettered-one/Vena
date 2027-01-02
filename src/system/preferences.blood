@@ -1,0 +1,32 @@
+namespace vena
+
+@derive(std.Json, Copy)
+pub struct EditorPreferences { pub auto_save: bool = false }
+
+@derive(std.Json, Copy)
+pub struct Preferences { pub editor: EditorPreferences = EditorPreferences {} }
+
+/// Where preferences live: `preferences.json` in the Vena configuration folder.
+pub fn preferences_path() -> str needs { std.sys.Env } {
+    preferences_path_for(std.os.target())
+}
+
+priv fn preferences_path_for(os: std.os.Os) -> str needs { std.sys.Env } {
+    config_path_for(os, "preferences.json")
+}
+
+/// Reads preferences. A missing, unreadable or malformed file gives the defaults.
+pub fn Preferences.load(path: str) -> Preferences needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return Preferences {}
+    }
+    std.json.decode<Preferences>(text) catch { std.json.Bad { .. } => Preferences {} }
+}
+
+/// Writes preferences atomically, creating parent folders. Returns false when the write fails.
+pub fn Preferences.store(p: Preferences, path: str) -> bool needs { std.sys.Fs } {
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    if !dir.is_empty() { std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return false } }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(p))) catch { std.sys.IoError { .. } => return false }
+    true
+}

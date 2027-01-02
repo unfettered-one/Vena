@@ -1,0 +1,152 @@
+/// Tests for Auto Save as the window runs it: when a dirty file is written, and how the result lands.
+namespace vena.app
+
+test "with autosave off nothing is due and no timer is set" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.write("dark ")
+        let st = AutoState {}
+        t.app.auto_observe(mut st, 5_000_000_000)
+        assert !st.on && t.doc().autosave.deadline().is_none()
+        assert t.app.auto_request(60_000_000_000).is_none()
+    }
+}
+
+test "autosave writes a dirty file one second after its last change, from a copy of the text" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.preferences.editor.auto_save = true
+        t.write("dark ")
+        let st = AutoState {}
+        t.app.auto_observe(mut st, 5_000_000_000)
+        assert t.app.auto_request(5_999_999_999).is_none()
+        let .Some(req) = t.app.auto_request(6_000_000_000) else { assert false; return }
+        assert req.text == "dark red\nblue\nred\n" && req.version == t.doc().code.version
+        assert t.doc().dirty() && on_disk("/work/plan.txt")? == "red\nblue\nred\n"
+    }
+}
+
+test "a finished write keeps the newer edit dirty, does not move focus, and lets a manual save go on" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.preferences.editor.auto_save = true
+        t.write("dark ")
+        let st = AutoState {}
+        t.app.auto_observe(mut st, 5_000_000_000)
+        let .Some(req) = t.app.auto_request(6_000_000_000) else { assert false; return }
+        let at = t.app.at
+        t.write("more ")
+        let saved = vena.save(req.path, req.text, req.ends, req.bom, .Some(req.known))
+        let _ = t.app.auto_applied(req.path, req.version, saved)
+        assert t.doc().dirty() && t.app.at == at && t.app.sure.is_empty() && !t.doc().changed
+        assert on_disk("/work/plan.txt")? == "dark red\nblue\nred\n"
+        assert t.doc().stamp == vena.stamp("/work/plan.txt")
+        assert t.app.save(at) && !t.doc().dirty()
+        assert on_disk("/work/plan.txt")? == "dark more red\nblue\nred\n"
+    }
+}
+
+test "a file changed on disk is not overwritten by autosave, and is not retried for the same edit" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.preferences.editor.auto_save = true
+        t.write("dark ")
+        let st = AutoState {}
+        t.app.auto_observe(mut st, 5_000_000_000)
+        let .Some(req) = t.app.auto_request(6_000_000_000) else { assert false; return }
+        std.sys.write_text("/work/plan.txt", "theirs\n")?
+        let refused = vena.save(req.path, req.text, req.ends, req.bom, .Some(req.known))
+        let _ = t.app.auto_applied(req.path, req.version, refused)
+        assert t.doc().changed && t.doc().dirty() && !t.app.note.is_empty() && t.app.sure.is_empty()
+        assert on_disk("/work/plan.txt")? == "theirs\n"
+        t.app.auto_observe(mut st, 9_000_000_000)
+        assert t.app.auto_request(20_000_000_000).is_none()
+    }
+}
+
+test "turning autosave off clears its timers once, and turning it on again schedules afresh" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.preferences.editor.auto_save = true
+        t.write("dark ")
+        let st = AutoState {}
+        t.app.auto_observe(mut st, 5_000_000_000)
+        assert t.doc().autosave.deadline() == .Some(6_000_000_000)
+        t.app.preferences.editor.auto_save = false
+        t.app.auto_observe(mut st, 5_500_000_000)
+        assert !st.on && t.doc().autosave.deadline().is_none()
+        t.app.preferences.editor.auto_save = true
+        t.app.auto_observe(mut st, 20_000_000_000)
+        assert t.doc().autosave.deadline() == .Some(21_000_000_000)
+    }
+}
+
+test "a background write starts on one turn, is applied on a later one, and leaves the file as written" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("vena-autosave-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("note.txt")?
+        std.sys.write_text(path, "old\n")?
+        let (started, dirty, in_step) = SaveWorker.run(|w| {
+            let app = App {}
+            app.preferences.editor.auto_save = true
+            let opened = app.open_path(path)
+            app.act(.Insert { text: "new " })
+            let st = AutoState {}
+            app.now = 5_000_000_000
+            app.auto_turn(w, mut st, false)
+            app.now = 6_000_000_000
+            app.auto_turn(w, mut st, false)
+            let started = st.flight.is_some()
+            app.auto_wait(w, mut st)
+            (opened && started, app.docs[0].dirty(), app.docs[0].stamp == vena.stamp(path))
+        })
+        assert started && !dirty && in_step
+        assert std.sys.Fs.read_text(path)? == "new old\n"
+    }
+}
+
+test "only writes to files wait for a background write, and editing, navigation and settings do not" {
+    assert !command_writes(.Undo) && !command_writes(.Redo) && !command_writes(.Comment) && !command_writes(.Palette)
+    assert !command_writes(.Settings) && !command_writes(.ToggleAutoSave) && !command_writes(.NextTab)
+    assert command_writes(.Save) && command_writes(.CloseTab) && command_writes(.Quit) && command_writes(.GitCommit)
+}
+
+test "a shut gate keeps the window from waking for a save that cannot start" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.preferences.editor.auto_save = true
+        t.write("dark ")
+        let st = AutoState {}
+        t.app.auto_observe(mut st, 5_000_000_000)
+        assert t.app.auto_wait_ms(10_000_000_000, false).is_some()
+        t.app.leave = .Some(.App)
+        assert t.app.auto_wait_ms(10_000_000_000, false).is_none()
+        t.app.leave = .None
+        t.app.git_confirm = .Some(.All)
+        assert t.app.auto_wait_ms(10_000_000_000, false).is_none()
+        t.app.git_confirm = .None
+        assert t.app.auto_wait_ms(10_000_000_000, true).is_none()
+    }
+}
+
+test "a file changed on disk is noted once, and stays dirty" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.preferences.editor.auto_save = true
+        t.write("dark ")
+        std.sys.write_text("/work/plan.txt", "theirs\n")?
+        t.tell(.Beat)
+        assert t.doc().changed && t.doc().dirty() && t.app.note.contains("changed on disk")
+        t.app.note = ""
+        t.tell(.Beat)
+        assert t.doc().changed && t.app.note.is_empty()
+    }
+}

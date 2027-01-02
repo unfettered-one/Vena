@@ -1,0 +1,257 @@
+/// Checks Auto Save in the real app: what it writes, what it leaves alone, and how the setting survives launches.
+namespace vena_validate
+
+const AUTO_ON: str = "\"auto_save\":true"
+const AUTO_OFF: str = "\"auto_save\":false"
+const AUTOSAVE_NAME: str = "notes.txt"
+const AUTOSAVE_SOURCE: str = "namespace autosave\n\npub fn main() -> u8 { 0 }\n"
+const AUTOSAVE_EXTERNAL: str = "written outside Vena\n"
+/// Longer than the one-second debounce, so a save that should not happen has had time to happen.
+const AUTOSAVE_QUIET_MS: i64 = 3500
+const AUTOSAVE_PROTECT_MS: i64 = 2500
+const AUTOSAVE_STABLE_MS: i64 = 1500
+
+fn compact(text: str) -> str { std.text.join(std.text.split_whitespace(text), "") }
+
+/// Waits until the preferences file says Auto Save is on or off. The file is read without whitespace.
+fn setting_holds(home: str, on: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let want = if on { AUTO_ON } else { AUTO_OFF }
+    for _ in 0..100 {
+        if compact(read("$home/preferences.json")).contains(want) { return true }
+        wait(100)
+    }
+    false
+}
+
+/// Waits until the file holds exactly `text`.
+fn saved_as(path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..100 {
+        if read(path) == text { return true }
+        wait(100)
+    }
+    false
+}
+
+fn write_preference(home: str, on: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let value = if on { AUTO_ON } else { AUTO_OFF }
+    std.sys.write_text("$home/preferences.json", "{\"editor\":{$value}}")?
+}
+
+/// A project folder with one file. A folder launch opens the folder only, so the file is opened with ⌘P.
+fn autosave_fixture(p: Spot) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(p.folder)?
+    std.sys.Fs.make_dir_all(p.home)?
+    std.sys.write_text(p.file, AUTOSAVE_SOURCE)?
+    AUTOSAVE_SOURCE
+}
+
+/// Launches with the folder as an argument, or with no argument so the session restores the last launch's files.
+fn autosave_start(p: Spot, with_folder: bool) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let args: Vec<str> = []
+    if with_folder { args.push(p.folder.clone()) }
+    p.start(args)?
+}
+
+/// Opens a file by name from the quick open list, then waits for the editor to take the key presses.
+fn open_named(pid: u64, name: str) needs { MacKeys, std.sys.Clock } {
+    press(pid, KEY_P, CMD)
+    wait(250)
+    types(pid, name, 25)
+    wait(300)
+    press(pid, KEY_RETURN)
+    wait(500)
+}
+
+/// Moves the caret to the end of the document. ⌘↓ is the macOS "end of document" key in the editor.
+fn caret_to_end(pid: u64) needs { MacKeys, std.sys.Clock } {
+    press(pid, KEY_DOWN, CMD)
+    wait(150)
+}
+
+fn missing_text(path: str) -> str needs { std.sys.Fs } {
+    "      file holds:\n${read(path)}"
+}
+
+/// With no preferences file, Auto Save is off: typed text stays unsaved until ⌘S.
+fn manual_launch(mut r: Report, p: Spot, base: str) -> str needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = autosave_start(p, true)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("no preferences file: Auto Save is off", !compact(read("${p.home}/preferences.json")).contains(AUTO_ON))
+    open_named(pid, AUTOSAVE_NAME)
+    caret_to_end(pid)
+    let typed = "// manual"
+    types(pid, typed)
+    wait(AUTOSAVE_QUIET_MS)
+    r.add("manual: typed text isn't on disk before ⌘S", read(p.file) == base, missing_text(p.file))
+    press(pid, KEY_S, CMD)
+    r.add("manual: ⌘S writes the exact text", saved_as(p.file, "$base$typed"), missing_text(p.file))
+    press(pid, KEY_Q, CMD)
+    r.add("manual: quitting a saved file", ends(mut c))
+    read(p.file)
+}
+
+/// Opens the file first, then turns Auto Save on from Settings with the keyboard. Focus must return to the editor.
+fn keyboard_launch(mut r: Report, p: Spot, base: str) -> str needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = autosave_start(p, true)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    open_named(pid, AUTOSAVE_NAME)
+    caret_to_end(pid)
+    press(pid, KEY_COMMA, CMD)
+    wait(500)
+    press(pid, KEY_SPACE)
+    r.add("Settings: the keyboard switches Auto Save on", setting_holds(p.home, true))
+    press(pid, KEY_ESCAPE)
+    wait(300)
+    caret_to_end(pid)
+    let typed = " // keyboard"
+    types(pid, typed)
+    r.add("auto save on: typed text reaches the editor and disk without ⌘S", saved_as(p.file, "$base$typed"), missing_text(p.file))
+    press(pid, KEY_Q, CMD)
+    r.add("keyboard: quitting a saved file", ends(mut c))
+    read(p.file)
+}
+
+/// A launch with no folder argument restores the file from the last session. Auto Save stays on; the palette turns it off.
+fn relaunch_launch(mut r: Report, p: Spot, base: str) -> str needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = autosave_start(p, false)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    caret_to_end(pid)
+    let typed = " // relaunch"
+    types(pid, typed)
+    r.add("relaunch without a folder: Auto Save is still on", saved_as(p.file, "$base$typed"), missing_text(p.file))
+    command(pid, "auto save")
+    r.add("palette: Auto Save turns it off", setting_holds(p.home, false))
+    press(pid, KEY_Q, CMD)
+    r.add("relaunch: quitting a saved file", ends(mut c))
+    read(p.file)
+}
+
+/// A folder launch after the palette change: Auto Save stays off, and ⌘S still writes.
+fn off_launch(mut r: Report, p: Spot, base: str) -> str needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = autosave_start(p, true)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    open_named(pid, AUTOSAVE_NAME)
+    caret_to_end(pid)
+    let typed = " // off again"
+    types(pid, typed)
+    wait(AUTOSAVE_QUIET_MS)
+    r.add("folder launch after the palette: Auto Save stays off", read(p.file) == base, missing_text(p.file))
+    press(pid, KEY_S, CMD)
+    r.add("folder launch after the palette: ⌘S writes the exact text", saved_as(p.file, "$base$typed"), missing_text(p.file))
+    press(pid, KEY_Q, CMD)
+    r.add("off: quitting a saved file", ends(mut c))
+    read(p.file)
+}
+
+/// Types an edit, writes competing contents at once, and checks the disk keeps exactly those contents.
+/// The app must still hold the edit unsaved when the competing write lands, or the check proves nothing.
+fn competing_write(mut r: Report, p: Spot, pid: u64, saved_base: str, edit: str, label: str) needs { MacKeys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    types(pid, edit)
+    let unsaved = read(p.file) == saved_base
+    std.sys.write_text(p.file, AUTOSAVE_EXTERNAL)?
+    wait(AUTOSAVE_PROTECT_MS)
+    let kept = read(p.file) == AUTOSAVE_EXTERNAL
+    wait(AUTOSAVE_STABLE_MS)
+    let stable = read(p.file) == AUTOSAVE_EXTERNAL
+    r.add("$label: the edit was still unsaved when the external write landed", unsaved)
+    r.add("$label: disk keeps exactly the external contents", kept && stable, missing_text(p.file))
+}
+
+/// Auto Save on: one edit saves by itself, then a second edit is still unsaved when the external write lands.
+fn protect_on(mut r: Report, p: Spot, base: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    write_preference(p.home, true)?
+    let c = autosave_start(p, true)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    open_named(pid, AUTOSAVE_NAME)
+    caret_to_end(pid)
+    let first = " // one"
+    types(pid, first)
+    let saved = saved_as(p.file, "$base$first")
+    r.add("auto save on: an edit saves by itself", saved, missing_text(p.file))
+    if !saved { return }
+    competing_write(mut r, p, pid, "$base$first", " // two", "auto save on, dirty buffer")?
+    r.add("auto save on: the app is still running", alive(pid))
+}
+
+/// Auto Save off: the dirty buffer must not be written over an external change either.
+fn protect_manual(mut r: Report, p: Spot, base: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = autosave_start(p, true)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    open_named(pid, AUTOSAVE_NAME)
+    caret_to_end(pid)
+    competing_write(mut r, p, pid, base, " // two", "auto save off, dirty buffer")?
+    r.add("auto save off: the app is still running", alive(pid))
+}
+
+fn autosave_modes(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = Spot { app: app.clone(), home: "$at/modes-home", folder: "$at/modes-project", file: "$at/modes-project/${AUTOSAVE_NAME}" }
+    let base = autosave_fixture(p)?
+    let base = manual_launch(mut r, p, base)?
+    let base = keyboard_launch(mut r, p, base)?
+    let base = relaunch_launch(mut r, p, base)?
+    let _ = off_launch(mut r, p, base)?
+}
+
+const TAB_A_TEXT: str = "alpha\n"
+const TAB_B_TEXT: str = "bravo\n"
+
+/// Saves while another tab is active: A is edited, the app switches to B before A's debounce ends, and B gets its own edit.
+/// A must save exactly its own edit without ⌘S while B is the active tab, and B's edit must land only in B.
+fn autosave_tabs(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = Spot { app: app.clone(), home: "$at/tabs-home", folder: "$at/tabs-project", file: "$at/tabs-project/a.txt" }
+    let other = "$at/tabs-project/b.txt"
+    std.sys.Fs.make_dir_all(p.folder)?
+    std.sys.Fs.make_dir_all(p.home)?
+    std.sys.write_text(p.file, TAB_A_TEXT)?
+    std.sys.write_text(other, TAB_B_TEXT)?
+    write_preference(p.home, true)?
+    let c = autosave_start(p, true)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    open_named(pid, "b.txt")
+    open_named(pid, "a.txt")
+    caret_to_end(pid)
+    let typed_a = " // A"
+    types(pid, typed_a)
+    let unsaved = read(p.file) == TAB_A_TEXT
+    press(pid, KEY_RIGHT_BRACKET, CMD_SHIFT)
+    wait(150)
+    caret_to_end(pid)
+    let typed_b = " // B"
+    types(pid, typed_b)
+    r.add("tabs: A was still unsaved when the tab switched", unsaved, missing_text(p.file))
+    let a_text = "${TAB_A_TEXT}${typed_a}"
+    let b_text = "${TAB_B_TEXT}${typed_b}"
+    let a_saved = saved_as(p.file, a_text)
+    r.add("tabs: A saves its own edit without ⌘S while B is the active tab", a_saved, missing_text(p.file))
+    let b_saved = saved_as(other, b_text)
+    r.add("tabs: B gets the keystrokes and saves them to B only", b_saved, missing_text(other))
+    press(pid, KEY_Q, CMD)
+    r.add("tabs: quitting saved tabs", ends(mut c))
+}
+
+fn autosave_protection(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let on = Spot { app: app.clone(), home: "$at/on-home", folder: "$at/on-project", file: "$at/on-project/${AUTOSAVE_NAME}" }
+    let base = autosave_fixture(on)?
+    protect_on(mut r, on, base)?
+    let off = Spot { app: app.clone(), home: "$at/off-home", folder: "$at/off-project", file: "$at/off-project/${AUTOSAVE_NAME}" }
+    let base = autosave_fixture(off)?
+    protect_manual(mut r, off, base)?
+}
+
+/// Every Auto Save check, each in its own temporary home and project so no launch inherits another's session.
+fn autosave_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Vena opens for the auto save check. Leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-autosave") catch { std.sys.IoError { .. } => { r.add("temporary folder for auto save", false); return } }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    autosave_modes(mut r, app, at) catch { std.sys.IoError { .. } => r.add("auto save: the launch sequence starts", false) }
+    autosave_tabs(mut r, app, at) catch { std.sys.IoError { .. } => r.add("auto save: the tab launch starts", false) }
+    autosave_protection(mut r, app, at) catch { std.sys.IoError { .. } => r.add("auto save: the protection launch starts", false) }
+}

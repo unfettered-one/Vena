@@ -1,6 +1,9 @@
 /// The read-only diff viewer.
 namespace vena.app
 
+/// Width of the split divider, the span that hovers and releases count as on it.
+priv const DIVIDER_W: f32 = 7.0
+
 priv fn diff_bg(l: Look, tone: vena.DiffTone, present: bool) -> ui.Color {
     if !present { return l.here }
     match tone {
@@ -72,15 +75,14 @@ priv fn diff_row_gutter(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, layout: v
     }
 }
 
-priv fn diff_div_input(e: ui.InputEvent, gripping: bool, hot: bool) -> ui.Reply<Msg> {
-    match e.kind {
-        .Move => if gripping || hot { .Pass } else { .Send(.DiffHot(true)) },
-        .Leave => if !gripping && hot { .Send(.DiffHot(false)) } else { .Pass },
-        _ => .Pass,
-    }
+/// The divider is the 7 pt column between the two cells, over the rows that are drawn.
+/// A release has no hit target to ask, so it is tested against the same span the handle covers.
+priv fn diff_release_over(ev: ui.DragEvent, x0: f32, left_w: f32, rows_bottom: f32) -> bool {
+    let left = x0 + left_w
+    ev.x >= left && ev.x < left + DIVIDER_W && ev.y >= BAR_H + vena.DIFF_HEAD_H && ev.y < rows_bottom
 }
 
-priv fn diff_side_row(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, i: u64, p: vena.Pane) {
+priv fn diff_side_row(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, i: u64, p: vena.Pane, x0: f32, rows_bottom: f32) {
     let row = diff.rows[i]
     let (left_w, right_w) = diff_split_widths(diff, p.w)
     let fit_l = std.num.max((left_w - vena.DIFF_NUM_W - 8.0) / p.cw, 1.0).to_u64()
@@ -88,20 +90,23 @@ priv fn diff_side_row(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, i: u64, p: 
     let skip_l = (diff.old_left / p.cw).to_u64()
     let skip_r = (diff.new_left / p.cw).to_u64()
     let hot = diff.hot && !diff.grip
+    let lit = diff.grip || hot
     v.row_ix(i, ui.Box { h: .Fixed(vena.LINE_H) }) { mut v =>
         diff_cell(mut v, l, "l", diff, true, row.old, left_w, skip_l, fit_l)
-        v.stack("div", ui.Box { w: .Fixed(7.0), h: .Fill }) { mut v =>
+        v.stack("div", ui.Box { w: .Fixed(DIVIDER_W), h: .Fill }) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.spacer("s", .Fixed(if diff.grip || hot { 2.5 } else { 3.0 }), .Fill)
-                let width = if diff.grip || hot { 2.0 } else { 1.0 }
-                v.rect("r", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(if diff.grip { l.accent } else { l.edge }), radius: 1.0 }) })
+                v.spacer("s", .Fixed(if lit { 2.5 } else { 3.0 }), .Fill)
+                let width = if lit { 2.0 } else { 1.0 }
+                v.rect("r", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(if lit { l.accent } else { l.edge }), radius: 1.0 }) })
             }
-            v.on_input({ move e => diff_div_input(e, diff.grip, hot) })
+            v.on_input({ move e => diff_div_input(e, diff.grip) })
             v.on_drag({ ev: ui.DragEvent => match ev.kind {
                 .Start => Option<Msg>.Some(Msg.DiffGrip(true)),
                 .Move => Option<Msg>.Some(Msg.DiffDrag(ev.dx)),
-                .End | .Cancel => Option<Msg>.Some(Msg.DiffGrip(false)),
+                .End => Option<Msg>.Some(Msg.DiffEnd(diff_release_over(ev, x0, left_w, rows_bottom))),
+                .Cancel => Option<Msg>.Some(Msg.DiffEnd(false)),
             } })
+            v.cursor(.ResizeEW)
         }
         diff_cell(mut v, l, "r", diff, false, row.new, right_w, skip_r, fit_r)
         diff_row_gutter(mut v, l, diff, .SideBySide, i)
@@ -136,6 +141,15 @@ priv fn diff_inline_row(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, i: u64, p
             diff_body_text(mut v, l, content, true, skip, fit)
         }
         diff_row_gutter(mut v, l, diff, .Inline, i)
+    }
+}
+
+priv fn diff_div_input(e: ui.InputEvent, gripping: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => if gripping { .Pass } else { .Send(.DiffHot(true)) },
+        .Leave => if gripping { .Pass } else { .Send(.DiffHot(false)) },
+        .Cancel => .Send(.DiffHot(false)),
+        _ => .Pass,
     }
 }
 
@@ -203,7 +217,9 @@ priv fn diff_pane(s: App, mut v: ui.View<Msg>, d: Doc, p: vena.Pane) {
     let .Some(diff) = d.diff else { return }
     let l = s.look
     let split = diff.layout == .SideBySide
+    let x0 = s.lay(s.win).side_w
     let count = diff.count(diff.layout)
+    let rows_bottom = BAR_H + std.num.min(p.h, vena.DIFF_HEAD_H + count.to_f32() * vena.LINE_H - diff.top)
     let body_h = std.num.max(p.h - vena.DIFF_HEAD_H, 1.0)
     let top = diff.top
     let first = if count == 0 { 0 } else { std.num.min((top / vena.LINE_H).to_u64(), count - 1) }
@@ -237,7 +253,7 @@ priv fn diff_pane(s: App, mut v: ui.View<Msg>, d: Doc, p: vena.Pane) {
                     let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * vena.LINE_H - top, sticky: .None, count }
                     v.list("rows", ui.Box.fill(), at) { mut v =>
                         for i in first..end {
-                            if split { diff_side_row(mut v, l, diff, i, p) }
+                            if split { diff_side_row(mut v, l, diff, i, p, x0, rows_bottom) }
                             else { diff_inline_row(mut v, l, diff, i, p) }
                         }
                     }

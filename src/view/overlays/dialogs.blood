@@ -43,7 +43,7 @@ priv fn command_symbol(c: Command) -> str {
         .GitCommitPush | .GitCommitSync => "checkmark.arrow.trianglehead.counterclockwise", .GitAmend => "pencil.circle", .GitUndoCommit => "arrow.uturn.backward"
         .GitNewWorktree | .GitOpenWorktree => "folder.badge.plus"
         .GitNextChange => "arrow.down", .GitPreviousChange => "arrow.up"
-        .GitOpenRepository => "folder"
+        .GitOpenRepository => "folder", .Settings => "gearshape", .ToggleAutoSave => "timer"
     }
 }
 
@@ -133,9 +133,21 @@ priv fn palette_row(s: App, mut v: ui.View<Msg>, list: List, i: u64, names: [u64
             let (c, name, keys) = COMMANDS[names[i]]
             v.system_symbol("icon", command_symbol(c), 17.0, 12.0, 1u8, .Color { color: quiet })
             v.text_box("name", name, .Fill, .Fixed(17.0), words(mut v, ink, 13.5, ui.FACE_MEDIUM))
+            if c is .ToggleAutoSave { palette_state(mut v, l, s.preferences.editor.auto_save, on) }
             if !keys.is_empty() { v.text("keys", keys_text(keys), words(mut v, quiet, 11.5, ui.FACE_REGULAR)) }
         }
     }
+}
+
+/// The current state of a command that switches something on or off, in a pill right of its name.
+priv fn palette_state(mut v: ui.View<Msg>, l: Look, on: bool, picked: bool) {
+    let ink = if picked { accent_ink(l.accent) } else if on { l.accent } else { l.quiet }
+    let bg = if picked { ui.Color.clear() } else if on { ui.Color.with_alpha(l.accent, 0.16) } else { l.chrome }
+    let look = v.style(ui.Style {
+        color: .Some(ink), bg: .Some(bg), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0)
+        font: ui.Font { align: .Center, ..app_font(10.5, ui.FACE_MEDIUM) }
+    })
+    v.text_box("state", if on { "On" } else { "Off" }, .Hug, .Fixed(15.0), look)
 }
 
 priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {

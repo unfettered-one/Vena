@@ -1,0 +1,24 @@
+/// Changes the preferences the window shows, and saves them.
+namespace vena.app
+
+/// Turns Auto Save on or off. Only `editor.auto_save` changes on a copy of the preferences, so other settings survive.
+/// With a preferences file the copy is written there first, and a failed write keeps the old setting. With no file
+/// the change only lives in the window.
+pub fn App.set_auto_save(mut s: App, on: bool) -> bool needs { std.sys.Fs } {
+    if s.preferences.editor.auto_save == on { return true }
+    let next = s.preferences
+    next.editor.auto_save = on
+    if !s.preferences_file.is_empty() && !vena.Preferences.store(next, s.preferences_file) { return false }
+    s.preferences = next
+    true
+}
+
+/// Applies a change to Auto Save. A failure shows in the Settings panel while it is open, and otherwise as a note.
+pub fn App.change_auto_save(mut s: App, on: bool) needs { std.sys.Fs } {
+    if s.set_auto_save(on) {
+        s.settings_error = ""
+        return
+    }
+    if s.settings_on { s.settings_error = "Auto Save couldn't be saved. Check that the preferences folder is writable." }
+    else { s.say("Auto Save couldn't be saved") }
+}

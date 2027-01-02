@@ -6,7 +6,7 @@ It opens folders and files, highlights code, searches, shows git changes, runs t
 
 ## Run it
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and the Xcode Command Line Tools. From the repository root, run:
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) and the Xcode Command Line Tools. From the repository root, run:
 
 ```sh
 mkdir -p build
@@ -32,7 +32,7 @@ This checks the code, runs all tests, builds the app, then opens it and types in
 
 To run only the macOS performance checks against the existing `build/Vena.app`, run `blood run -- --limits`.
 
-Run it before each commit. When you add a feature, add its check: a test next to the code in `src/`, and a step in `validate/src/app.blood` if it needs the real app.
+Run it before each commit. When you add a feature, add its check: a test next to the code in `src/`, and a step in one of the real-app checks under `validate/src` (for example `app.blood`, `autosave.blood`, or `sidebar.blood`) if it needs the real app. Each real-app check has its own `--` flag in `validate/src/main.blood`.
 
 ## Find your way around
 

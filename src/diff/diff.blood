@@ -248,6 +248,11 @@ pub fn Diff.of(move spec: DiffSpec) -> Diff {
     }
 }
 
+/// Whether `text`, line-normalized the way Diff.of stores the new side, is this diff's new side.
+pub fn Diff.matches_new(d: Diff, text: str) -> bool {
+    d.new_text == text || diff_lf(text) == d.new_text
+}
+
 pub fn Diff.hunk_ok(d: Diff) -> bool {
     d.kind == .Working && !d.untracked
 }

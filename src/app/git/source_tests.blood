@@ -46,3 +46,35 @@ test "source slots nest folders and honor collapsed folders" {
     assert closed[1].folder && !closed[1].open
     assert closed[2].name == "top.txt" && closed[2].file == 2
 }
+
+test "revert refuses a diff whose snapshot no longer matches disk" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/a.txt", "one\nedited\n")?
+        let d = vena.Diff.of(vena.DiffSpec {
+            key: "k", title: "a.txt", old_text: "one\ntwo\n", new_text: "one\nTWO\n",
+            old_label: "Index", new_label: "Working Tree", kind: .Working, root: "/repo", path: "a.txt",
+        })
+        let s = App { folder: "/repo", git_root: "/repo" }
+        s.docs.push(Doc { name: "a.txt", diff: .Some(d) })
+        s.diff_revert_hunk(0)
+        assert s.note == "a.txt changed on disk. Review the diff again before reverting."
+        assert s.docs[0].diff is .Some(kept) && kept.new_text == "one\nTWO\n"
+        assert std.sys.Fs.read_text("/repo/a.txt")? == "one\nedited\n"
+    }
+}
+
+test "revert of a fresh CRLF diff writes CRLF back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/a.txt", "one\r\nTWO\r\n")?
+        let d = vena.Diff.of(vena.DiffSpec {
+            key: "k", title: "a.txt", old_text: "one\ntwo\n", new_text: "one\nTWO\n",
+            old_label: "Index", new_label: "Working Tree", kind: .Working, root: "/repo", path: "a.txt",
+        })
+        let s = App { folder: "/repo", git_root: "/repo" }
+        s.docs.push(Doc { name: "a.txt", diff: .Some(d) })
+        s.diff_revert_hunk(0)
+        assert std.sys.Fs.read_text("/repo/a.txt")? == "one\r\ntwo\r\n"
+    }
+}

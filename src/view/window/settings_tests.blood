@@ -1,0 +1,34 @@
+/// Tests for Settings as a modal: quitting closes it, so the unsaved-files question is the one in front.
+namespace vena.app
+
+test "quitting with unsaved text closes Settings and asks about the file" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/zed.txt")
+        t.write("not ")
+        t.tell(.Do(.Settings))
+        assert t.app.settings_on
+        t.tell(.Quit)
+        assert !t.app.settings_on && t.app.leave == .Some(.App)
+    }
+}
+
+test "the Quit command does the same as the OS quit" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/zed.txt")
+        t.write("not ")
+        t.tell(.Do(.Settings))
+        t.tell(.Do(.Quit))
+        assert !t.app.settings_on && t.app.leave == .Some(.App)
+    }
+}
+
+test "other commands wait while Settings is open" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.tell(.Do(.Settings))
+        t.tell(.Do(.NewFile))
+        assert t.app.settings_on && t.app.docs.is_empty()
+    }
+}

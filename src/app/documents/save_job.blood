@@ -1,0 +1,73 @@
+/// Saves files on a worker thread, one save at a time, so the UI thread never waits on fsync.
+namespace vena.app
+
+pub struct SaveRequest {
+    path: str = ""
+    text: str = ""
+    ends: vena.Ends = .Lf
+    bom: bool = false
+    known: Option<vena.Stamp> = .None
+}
+
+pub struct SaveWorker {
+    requests: std.sync.Channel<SaveRequest>,
+    results: std.sync.Channel<Result<vena.Stamp, vena.SaveError>>,
+    slot: std.sync.Channel<bool>,
+}
+
+@inline
+pub fn SaveWorker.run<R: std.Portable>(body: |view SaveWorker| -> R from {}) -> R needs { std.tasks.Tasks, std.sys.Fs } {
+    let w = SaveWorker {
+        requests: std.sync.Channel.new(1),
+        results: std.sync.Channel.new(1),
+        slot: std.sync.Channel.new(1),
+    }
+    let _ = std.sync.Channel.try_send(w.slot, true)
+    let out = scope {
+        let worker = fork { save_worker_loop(w) }
+        let out = body(w)
+        std.sync.Channel.close(w.requests)
+        let _ = std.tasks.Task.join(move worker)
+        out
+    }
+    SaveWorker.close(move w)
+    out
+}
+
+pub fn SaveWorker.start(w: view SaveWorker, move req: SaveRequest) -> bool {
+    if std.sync.Channel.try_recv(w.slot).is_err() { return false }
+    if std.sync.Channel.try_send(w.requests, move req).is_ok() { return true }
+    let _ = std.sync.Channel.try_send(w.slot, true)
+    false
+}
+
+pub fn SaveWorker.poll(w: view SaveWorker) -> Option<Result<vena.Stamp, vena.SaveError>> {
+    let got = std.sync.Channel.try_recv(w.results)
+    if got is .Ok(r) { return .Some(SaveWorker.settle(w, r)) }
+    .None
+}
+
+/// Blocks (parks, no spin) until the one in-flight save finishes. Call only after `start` returned true.
+pub fn SaveWorker.wait(w: view SaveWorker) -> Result<vena.Stamp, vena.SaveError> {
+    let r = std.sync.Channel.recv(w.results) catch { _ => .Err(.Failed) }
+    SaveWorker.settle(w, r)
+}
+
+priv fn SaveWorker.settle(w: view SaveWorker, r: Result<vena.Stamp, vena.SaveError>) -> Result<vena.Stamp, vena.SaveError> {
+    let _ = std.sync.Channel.try_send(w.slot, true)
+    r
+}
+
+priv fn save_worker_loop(w: view SaveWorker) needs { std.sys.Fs } {
+    while true {
+        let req = std.sync.Channel.recv(w.requests) catch { std.sync.ChannelClosed { .. } => break }
+        let out = vena.save(req.path, req.text, req.ends, req.bom, req.known)
+        let _ = std.sync.Channel.send(w.results, out)
+    }
+}
+
+priv fn SaveWorker.close(move w: SaveWorker) {
+    std.sync.Channel.release(move w.requests)
+    std.sync.Channel.release(move w.results)
+    std.sync.Channel.release(move w.slot)
+}

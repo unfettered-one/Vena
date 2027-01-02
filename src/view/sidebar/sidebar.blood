@@ -7,7 +7,6 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
         v.row("bar", ui.Box { h: .Fixed(BAR_H), gap: 2.0, align: .Center, style: bar }) { mut v =>
             v.space()
             mark(mut v, l, "files", "Files", "folder", s.side is .Files, .Show(.Files))
-            mark(mut v, l, "search", "Search in folder", "magnifyingglass", s.side is .Search, .Show(.Search))
             mark_dot(mut v, l, "source", "Source Control", "arrow.triangle.branch", s.side is .Source, source_dot(s, l), .Show(.Source))
             mark(mut v, l, "problems", "Problems", "exclamationmark.triangle", s.side is .Problems, .Show(.Problems))
             mark(mut v, l, "hide", "Hide the sidebar", "sidebar.left", false, .Do(.ToggleSide))
@@ -44,6 +43,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
         if s.side is .Files {
             v.row("sift", ui.Box { h: .Fixed(SIFT_H), align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
                 v.field("text", "Filter files", s.files.sift, field_look(mut v, l, s.files.sift.is_empty()), { move t => Msg.Sift(move t) })
+                v.on_key(.Enter, ui.Mods {}, .SiftPick)
             }
         }
     }

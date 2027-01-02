@@ -65,3 +65,9 @@ test "diff normalizes CRLF and finds wrapped changes" {
     assert d.next_change(.SideBySide, .Next, 1) == 1
     assert d.next_change(.SideBySide, .Previous, 0) == 1
 }
+
+test "matches_new compares disk text the way Diff.of stores it" {
+    let d = Diff.of(DiffSpec { key: "k", title: "a.txt", old_text: "one\ntwo\n", new_text: "one\r\nTWO\r\n", old_label: "Index", new_label: "Working Tree" })
+    assert d.matches_new("one\r\nTWO\r\n") && d.matches_new("one\nTWO\n")
+    assert !d.matches_new("one\nedited\n") && !d.matches_new("one\nTWO")
+}

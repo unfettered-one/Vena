@@ -14,12 +14,12 @@ pub enum Command {
     GitSwitchBranch, GitNewBranch, GitAddRemote, GitTag, GitStash, GitApplyStash, GitPopStash
     GitCommitPush, GitCommitSync, GitAmend, GitUndoCommit, GitNewWorktree, GitOpenWorktree
     GitNextChange, GitPreviousChange
-    GitOpenRepository
+    GitOpenRepository, Settings, ToggleAutoSave
 }
 
 priv const FINDER: str = if vena.MAC { "Reveal in Finder" } else { "Show in Folder" }
 
-pub const COMMANDS: [(Command, str, str); 75] = [
+pub const COMMANDS: [(Command, str, str); 77] = [
     (.GoFile, "Go to File…", "P"), (.OpenFolder, "Open Folder…", "⇧O"), (.OpenFile, "Open File…", "O")
     (.NewFile, "New Tab", "N"), (.MakeFile, "New File…", ""), (.NewFolder, "New Folder…", ""), (.Save, "Save", "S"), (.SaveAs, "Save As…", "⇧S")
     (.SaveAll, "Save All", ""), (.CloseTab, "Close Tab", "W"), (.CloseFolder, "Close Folder", ""), (.Undo, "Undo", "Z"), (.Redo, "Redo", "⇧Z")
@@ -44,6 +44,7 @@ pub const COMMANDS: [(Command, str, str); 75] = [
     (.GitUndoCommit, "Undo Last Commit…", ""), (.GitNewWorktree, "Create Worktree…", ""), (.GitOpenWorktree, "Open Worktree…", "")
     (.GitNextChange, "Go to Next Git Change", ""), (.GitPreviousChange, "Go to Previous Git Change", "")
     (.GitOpenRepository, "Open Git Repository…", "")
+    (.Settings, "Settings…", ","), (.ToggleAutoSave, "Auto Save", "")
 ]
 
 /// The name and the keys of a command.
@@ -105,6 +106,7 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
         .Redo => s.act(.Redo)
         .Comment => s.act(.Comment)
         .Find => {
+            if s.side_on && s.side is .Files && s.files.focused { cmds.focus(sift_id()); return }
             if s.at >= s.docs.len() { return }
             let picked = s.docs[s.at].code.selected()
             if !picked.is_empty() && picked.len() < 200 && !picked.contains("\n") { s.find.needle = move picked }
@@ -197,5 +199,27 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
         .GitNextChange => { s.gutter_change(true); cmds.focus(code_id()) }
         .GitPreviousChange => { s.gutter_change(false); cmds.focus(code_id()) }
         .GitOpenRepository => s.run_git(.OpenRepository)
+        .Settings => s.open_settings(mut cmds)
+        .ToggleAutoSave => s.change_auto_save(!s.preferences.editor.auto_save)
     }
+}
+
+/// Opens the Settings panel, and puts the focus on its first control. It waits behind a confirmation that is open.
+pub fn App.open_settings(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.leave.is_some() || s.git_confirm.is_some() || s.git_sync_confirm || s.git_abort_confirm || s.git_detail.is_some() || s.git_conflict.is_some() || s.git_choice.is_some() {
+        s.say("Close the open dialog before opening Settings")
+        return
+    }
+    s.list = .None
+    s.menu = .None
+    s.settings_on = true
+    s.settings_error = ""
+    cmds.focus(settings_toggle_id())
+}
+
+/// Shuts the Settings panel, and gives the focus back to the editor, or to the window when no file is open.
+pub fn App.close_settings(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.settings_on = false
+    s.settings_error = ""
+    cmds.focus(if s.at < s.docs.len() { code_id() } else { ui.key("root") })
 }
