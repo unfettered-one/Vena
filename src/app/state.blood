@@ -124,6 +124,7 @@ pub enum Msg {
     Split(f32)
     SettingsClose
     SettingsAutoSave(bool)
+    SettingsTheme(vena.ThemePreference)
     Nothing
 }
 

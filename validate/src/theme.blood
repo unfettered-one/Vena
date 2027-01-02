@@ -1,0 +1,128 @@
+/// Checks the Theme setting in the real app without the mouse. The preferences file is parsed as JSON, so the check
+/// reads the top-level `theme` and `editor.auto_save` exactly. Settings is driven with Tab, Space and Return only.
+/// These native checks are about persistence: what is saved after the keyboard sequence. They don't read which control
+/// is selected or whether the panel closed. The scene tests cover the rendered colours and the modal closure.
+namespace vena_validate
+
+const THEME_SYSTEM: str = "system"
+const THEME_LIGHT: str = "light"
+const THEME_DARK: str = "dark"
+const THEME_OLDER_PREFS: str = "{\"editor\":{\"auto_save\":true}}"
+
+fn prefs_path(home: str) -> str { "$home/preferences.json" }
+
+/// True when the file parses as JSON, holds exactly `theme` at the top level, and holds `editor.auto_save` true.
+/// One read and one cursor over the bytes give both fields.
+fn saved_is(home: str, theme: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(prefs_path(home)) catch { std.sys.IoError { .. } => return false }
+    let root = std.json.Cursor.new(bytes.view_of())
+    let got = root.opt_str("theme") catch { std.json.Bad { .. } => return false }
+    let .Some(t) = got else { return false }
+    if t != theme { return false }
+    let editor = root.opt_field("editor") catch { std.json.Bad { .. } => return false }
+    let .Some(e) = editor else { return false }
+    let on = e.opt_bool("auto_save") catch { std.json.Bad { .. } => return false }
+    on == .Some(true)
+}
+
+/// Waits until the file holds exactly the given theme, with Auto Save on.
+fn theme_saved(home: str, theme: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..100 {
+        if saved_is(home, theme) { return true }
+        wait(100)
+    }
+    false
+}
+
+/// Older preferences with no `theme` key, only Auto Save on.
+fn seed_older(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(prefs_path(home), THEME_OLDER_PREFS)?
+}
+
+/// Tab moves the focus through Settings, Space picks the focused control. The file must then hold exactly `theme`
+/// with Auto Save still on, which this check never changes.
+fn pick(mut r: Report, p: Spot, pid: u64, tabs: u64, theme: str) needs { MacKeys, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    for _ in 0..tabs {
+        press(pid, KEY_TAB)
+        wait(200)
+    }
+    press(pid, KEY_SPACE)
+    r.add("Settings: choosing $theme saves it and Auto Save stays on", theme_saved(p.home, theme), missing_text(prefs_path(p.home)))
+}
+
+/// Tabs `tabs` times to Done, then Return. Done is one Tab after Dark, and three after System (Light, Dark, Done).
+fn close_settings(pid: u64, tabs: u64) needs { MacKeys, std.sys.Clock } {
+    for _ in 0..tabs {
+        press(pid, KEY_TAB)
+        wait(200)
+    }
+    press(pid, KEY_RETURN)
+    wait(500)
+}
+
+/// A clean exit is code 0. Anything else, a signal, or no exit in time fails.
+fn quit_clean(mut c: std.sys.IoChild) -> bool {
+    let exit: Option<Option<std.sys.Exit>> = try c.wait_within(8_000_000_000)
+    if exit is .Some(inner) {
+        if inner is .Some(.Code { code }) { return code == 0 }
+    }
+    false
+}
+
+/// Older prefs with Auto Save on: Light, then Dark in the same app. Then a clean quit.
+fn first_session(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(p.folder)?
+    std.sys.Fs.make_dir_all(p.home)?
+    std.sys.write_text(p.file, AUTOSAVE_SOURCE)?
+    seed_older(p.home)?
+    let c = p.start([p.folder.clone()])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("the theme app starts", alive(pid))
+
+    press(pid, KEY_COMMA, CMD)
+    wait(500)
+    pick(mut r, p, pid, 2, THEME_LIGHT)
+    pick(mut r, p, pid, 1, THEME_DARK)
+    close_settings(pid, 1)
+    r.add("Dark and Auto Save remain saved after keyboard sequence", theme_saved(p.home, THEME_DARK), missing_text(prefs_path(p.home)))
+    press(pid, KEY_Q, CMD)
+    r.add("first session: quits cleanly with code 0", quit_clean(mut c))
+}
+
+/// Relaunch from the saved Dark, select System with the keyboard, and confirm the explicit `"system"` is on disk.
+/// The startup check reads the file only; it does not show which control Settings has selected.
+fn second_session(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = p.start([p.folder.clone()])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("relaunch: the app starts", alive(pid))
+    r.add("relaunch: the file still holds Dark and Auto Save on", theme_saved(p.home, THEME_DARK), missing_text(prefs_path(p.home)))
+
+    press(pid, KEY_COMMA, CMD)
+    wait(500)
+    pick(mut r, p, pid, 1, THEME_SYSTEM)
+    close_settings(pid, 3)
+    r.add("System is saved explicitly", theme_saved(p.home, THEME_SYSTEM), missing_text(prefs_path(p.home)))
+    press(pid, KEY_Q, CMD)
+    r.add("relaunch: quits cleanly with code 0", quit_clean(mut c))
+}
+
+/// The focused preference and Settings scene tests, in the repo root. Only `--theme` runs them; the default suite runs
+/// every app test already. `blood test` exits 2 when nothing matches, so a renamed test file fails the check.
+/// The theme scene file holds the rendered colour and Settings checks; the older Settings file stays with them.
+fn theme_tests(mut r: Report, root: str) needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Focused preference and Settings scene tests for the theme.")
+    let _ = r.runs("theme: preferences and Settings scene tests", ["/usr/bin/env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "src/system/preferences_tests.blood", "src/app/preferences_tests.blood", "src/view/window/settings_tests.blood", "src/view/window/settings_theme_tests.blood"], root)
+}
+
+/// The Theme check on its own: it opens the app twice and leaves the rest of the suite out.
+fn theme_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Vena opens for the theme check. Leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-theme") catch { std.sys.IoError { .. } => { r.add("temporary folder for the theme", false); return } }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    let p = Spot { app: app.clone(), home: "$at/home", folder: "$at/project", file: "$at/project/main.blood" }
+    first_session(mut r, p) catch { std.sys.IoError { .. } => r.add("the theme launch starts", false) }
+    second_session(mut r, p) catch { std.sys.IoError { .. } => r.add("the theme relaunch starts", false) }
+}

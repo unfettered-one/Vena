@@ -40,6 +40,37 @@ test "preferences default absent fields and ignore unknown fields" {
     }
 }
 
+test "theme round trips as a lowercase word for all three choices" {
+    provide { std.sys.MemFs } {
+        let path = "config/vena/preferences.json"
+        for mode in [ThemePreference.System, .Light, .Dark] {
+            assert Preferences.store(Preferences { theme: mode }, path)
+            assert Preferences.load(path).theme == mode
+        }
+        assert Preferences.store(Preferences { theme: .Dark }, path)
+        assert std.sys.Fs.read_text(path)?.contains(r#""theme":"dark""#)
+        assert Preferences.store(Preferences { theme: .Light }, path)
+        assert std.sys.Fs.read_text(path)?.contains(r#""theme":"light""#)
+    }
+}
+
+test "a missing or invalid theme is System and keeps Auto Save" {
+    provide { std.sys.MemFs } {
+        let path = "preferences.json"
+        std.sys.write_text(path, r#"{"editor":{"auto_save":true}}"#)?
+        assert Preferences.load(path).theme == .System
+        assert Preferences.load(path).editor.auto_save
+        for text in [r#"{"theme":"blue","editor":{"auto_save":true}}"#, r#"{"theme":5,"editor":{"auto_save":true}}"#, r#"{"theme":"Dark","editor":{"auto_save":true}}"#] {
+            std.sys.write_text(path, text)?
+            assert Preferences.load(path).theme == .System
+            assert Preferences.load(path).editor.auto_save
+        }
+        std.sys.write_text(path, r#"{"theme":"light","editor":{"auto_save":false}}"#)?
+        assert Preferences.load(path).theme == .Light
+        assert !Preferences.load(path).editor.auto_save
+    }
+}
+
 test "preferences store atomically, create parents and round trip" {
     provide { std.sys.MemFs } {
         let path = "config/vena/preferences.json"

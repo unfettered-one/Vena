@@ -1,0 +1,162 @@
+/// Tests for the Theme choice in Settings, through the scene: the keyboard chooser, the mark on the chosen button, and the editor and open terminal colours that follow the choice and the host.
+namespace vena.app
+
+const HOST_LIGHT: u32 = 0x000a84ff
+const HOST_DARK: u32 = 0x010a84ff
+
+priv fn theme_settings_id() -> ui.Id { ui.key("root").child("settings").child("sheet") }
+priv fn theme_auto_id() -> ui.Id { theme_settings_id().child("auto").child("switch").child("action") }
+priv fn theme_row_id() -> ui.Id { theme_settings_id().child("theme") }
+priv fn theme_choice_id(key: str) -> ui.Id { theme_settings_id().child("theme").child("choices").child(key) }
+priv fn theme_done_id() -> ui.Id { theme_settings_id().child("actions").child("done") }
+priv fn theme_main_id() -> ui.Id { ui.key("root").child("body").child("main") }
+priv fn theme_dock_id() -> ui.Id { theme_main_id().child("dock") }
+/// The box the terminal paints its background in, inside the open dock.
+priv fn theme_term_id() -> ui.Id { theme_dock_id().child("term").child("term_root") }
+
+/// The fill the scene paints for the node `id`, or `.None` when that node is not in the scene.
+priv fn theme_fill_at(t: Stage, id: ui.Id) -> Option<ui.Color> {
+    let decl = t.scene.slab.v.decl
+    let .Some(node) = decl.find(id) else { return .None }
+    decl.styles[decl.style[node.to_u64()].to_u64()].bg
+}
+
+/// The background the terminal paints for `l`, as the scene stores it.
+priv fn theme_term_fill(l: Look) -> Option<ui.Color> {
+    let c = l.terminal().bg
+    .Some(ui.Color.srgb(c.r, c.g, c.b, 1.0))
+}
+
+/// A theme button is marked with the accent fill, and the others keep the chrome fill.
+priv fn theme_marked(t: Stage, key: str) -> bool { theme_fill_at(t, theme_choice_id(key)) == .Some(t.app.look.accent) }
+
+priv fn theme_unmarked(t: Stage, key: str) -> bool { theme_fill_at(t, theme_choice_id(key)) == .Some(t.app.look.chrome) }
+
+priv fn theme_only_marked(t: Stage, key: str) -> bool {
+    for other in ["system", "light", "dark"] {
+        if other == key { assert theme_marked(t, other) } else { assert theme_unmarked(t, other) }
+    }
+    true
+}
+
+/// What the loop does after each message: the look follows the preference and the host. Returns whether the look changed.
+fn Stage.follow(mut t: Stage, host: u32) -> bool {
+    let changed = t.app.apply_look(Look.resolve(t.app.preferences.theme, host))
+    t.paint()
+    changed
+}
+
+test "the Theme row sits below Auto Save, and the keyboard moves to and picks each choice" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/zed.txt")
+        t.tell(.Do(.Settings))
+        assert t.scene.focused() == theme_auto_id()
+        let .Some(auto) = t.scene.rect_of(theme_auto_id()) else { assert false; return }
+        let .Some(theme) = t.scene.rect_of(theme_row_id()) else { assert false; return }
+        assert theme.y > auto.y
+        t.press(.Tab)
+        assert t.scene.focused() == theme_choice_id("system")
+        t.press(.Tab)
+        assert t.scene.focused() == theme_choice_id("light")
+        t.press(.Tab)
+        assert t.scene.focused() == theme_choice_id("dark")
+        t.press(.Space)
+        assert t.app.preferences.theme == .Dark
+        assert theme_only_marked(t, "dark")
+        t.press(.Tab)
+        assert t.scene.focused() == theme_done_id()
+        t.press(.Enter)
+        assert !t.app.settings_on
+        assert t.scene.focused() == code_id()
+        assert t.app.preferences.theme == .Dark
+    }
+}
+
+test "Return on the Light choice picks Light and marks it" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.tell(.Do(.Settings))
+        t.press(.Tab)
+        t.press(.Tab)
+        assert t.scene.focused() == theme_choice_id("light")
+        t.press(.Enter)
+        assert t.app.preferences.theme == .Light
+        assert theme_only_marked(t, "light")
+    }
+}
+
+test "Settings opened from a Dark preferences file marks Dark" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        assert vena.Preferences.store(vena.Preferences { theme: .Dark }, "prefs/preferences.json")
+        t.app.preferences = vena.Preferences.load("prefs/preferences.json")
+        assert t.follow(HOST_LIGHT)
+        assert t.app.look.dark
+        t.tell(.Do(.Settings))
+        assert theme_only_marked(t, "dark")
+    }
+}
+
+test "Settings opened with no preferences file marks System, and System follows the host" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.app.preferences = vena.Preferences.load("prefs/missing.json")
+        assert t.app.preferences.theme == .System
+        assert t.follow(HOST_DARK) && t.app.look.dark
+        t.tell(.Do(.Settings))
+        assert theme_only_marked(t, "system")
+        assert t.follow(HOST_LIGHT) && !t.app.look.dark
+        assert t.follow(HOST_LIGHT) == false
+    }
+}
+
+test "the editor and the terminal follow an explicit choice, and ignore the host" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/zed.txt")
+        t.letter('j')
+        assert t.app.term_on && t.app.terms.len() == 1
+        t.follow(HOST_LIGHT)
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.Light, HOST_LIGHT).back)
+        assert theme_fill_at(t, theme_term_id()) == theme_term_fill(Look.resolve(.Light, HOST_LIGHT))
+        t.tell(.Do(.Settings))
+        t.press(.Tab)
+        t.press(.Tab)
+        t.press(.Tab)
+        t.press(.Space)
+        assert t.app.preferences.theme == .Dark
+        t.tell(.SettingsClose)
+        t.follow(HOST_LIGHT)
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.Dark, HOST_LIGHT).back)
+        assert theme_fill_at(t, theme_term_id()) == theme_term_fill(Look.resolve(.Dark, HOST_LIGHT))
+        assert t.app.look == Look.resolve(.Dark, HOST_LIGHT)
+        assert !t.follow(HOST_DARK)
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.Dark, HOST_LIGHT).back)
+    }
+}
+
+test "System follows the host for the editor and the terminal, and an explicit choice stays put" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/zed.txt")
+        t.letter('j')
+        assert t.follow(HOST_LIGHT)
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.System, HOST_LIGHT).back)
+        assert theme_fill_at(t, theme_term_id()) == theme_term_fill(Look.resolve(.System, HOST_LIGHT))
+        assert t.follow(HOST_DARK)
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.System, HOST_DARK).back)
+        assert theme_fill_at(t, theme_dock_id()) == .Some(Look.resolve(.System, HOST_DARK).back)
+        assert theme_fill_at(t, theme_term_id()) == theme_term_fill(Look.resolve(.System, HOST_DARK))
+        t.tell(.SettingsTheme(.Light))
+        assert t.follow(HOST_DARK)
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.Light, HOST_DARK).back)
+        assert theme_fill_at(t, theme_term_id()) == theme_term_fill(Look.resolve(.Light, HOST_DARK))
+        assert !t.follow(HOST_DARK)
+        assert t.follow(HOST_LIGHT) == false
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.Light, HOST_LIGHT).back)
+        t.tell(.SettingsTheme(.System))
+        assert t.follow(HOST_DARK)
+        assert theme_fill_at(t, theme_main_id()) == .Some(Look.resolve(.System, HOST_DARK).back)
+    }
+}

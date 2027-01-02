@@ -27,6 +27,7 @@ const KEY_J: u16 = 38
 const KEY_S: u16 = 1
 const KEY_RETURN: u16 = 36
 const KEY_COMMA: u16 = 43
+const KEY_TAB: u16 = 48
 const KEY_SPACE: u16 = 49
 const KEY_ESCAPE: u16 = 53
 const KEY_F12: u16 = 111

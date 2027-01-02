@@ -57,6 +57,25 @@ pub fn Look.of(dark: bool, accent: u32) -> Look {
     }
 }
 
+/// The look for a theme choice. Light and Dark win over the system; System follows the host's dark bit. The accent is always the host's.
+pub fn Look.resolve(mode: vena.ThemePreference, host: u32) -> Look {
+    let dark = match mode {
+        .Dark => true,
+        .Light => false,
+        .System => host >> 24 == 1,
+    }
+    Look.of(dark, host & 0xffffff)
+}
+
+/// Makes `look` the colours of the window, and repaints the open terminals with it. Returns whether anything changed, so the caller knows to push it to the native window.
+pub fn App.apply_look(mut s: App, look: Look) -> bool {
+    if look == s.look && s.dressed { return false }
+    s.look = look
+    s.dressed = true
+    for t in mut s.terms { t.pane.set_custom_theme(look.terminal(), if look.dark { .Dark } else { .Light }) }
+    true
+}
+
 fn Look.kit(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
 
 pub fn Look.terminal(l: Look) -> ui.terminal.Theme {

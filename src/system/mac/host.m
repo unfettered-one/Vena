@@ -81,7 +81,9 @@ int vena_mac_picked(void) {
 
 // The accent colour as 0xRRGGBB, and bit 24 when the system is dark.
 uint32_t vena_mac_look(void) {
-    NSAppearanceName name = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    // The first look comes before the window exists, so NSApp may not be set yet.
+    NSApplication *app = NSApp ?: [NSApplication sharedApplication];
+    NSAppearanceName name = [app.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
     // The window's own appearance follows what Vena sets, so the setting itself is read.
     bool dark = [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"];
     __block NSColor *c = nil;

@@ -250,6 +250,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .TermWake | .Nothing => {}
         .SettingsClose => s.close_settings(mut cmds)
         .SettingsAutoSave(on) => s.change_auto_save(on)
+        .SettingsTheme(mode) => s.change_theme(mode)
     }
     if !choosing && s.git_choice.is_some() { cmds.focus(ui.key("root").child("git-choice").child("sheet").child("name")) }
 }
