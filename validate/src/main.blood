@@ -1,6 +1,8 @@
 /// Runs every check and says which ones fail. `--code` leaves out the ones that open the app.
 /// `--limits` measures the existing macOS app bundle without rebuilding it.
 /// `--watcher` runs only the git watcher check on the existing macOS app bundle.
+/// `--autosave` runs only the Auto Save check on the existing macOS app bundle.
+/// `--git` runs only the source control check on the existing macOS app bundle.
 namespace vena_validate
 
 struct Report { passed: u64 = 0, failed: Vec<str> = [] }
@@ -57,10 +59,18 @@ pub fn main() -> u8 {
         let app = "$root/build/Vena.app/Contents/MacOS/Vena"
         let mode = std.sys.Env.arg(0)
         let r = Report {}
-        if mode == .Some("--limits") {
+        if mode == .Some("--git") {
+            if std.os.target() is .MacOs {
+                provide { MacKeys } { git_checks(mut r, app) }
+            } else { r.add("the git check requires macOS", false) }
+        } else if mode == .Some("--limits") {
             if std.os.target() is .MacOs {
                 provide { MacKeys, MacWindows } { limit_checks(mut r, app) }
             } else { r.add("app limits require macOS", false) }
+        } else if mode == .Some("--autosave") {
+            if std.os.target() is .MacOs {
+                provide { MacKeys } { autosave_checks(mut r, app) }
+            } else { r.add("the auto save check requires macOS", false) }
         } else if mode == .Some("--watcher") {
             if std.os.target() is .MacOs {
                 watcher_checks(mut r, app)
@@ -70,6 +80,7 @@ pub fn main() -> u8 {
             if bundled && mode != .Some("--code") {
                 provide { MacKeys, MacWindows } {
                     app_checks(mut r, app)
+                    autosave_checks(mut r, app)
                     watcher_checks(mut r, app)
                     limit_checks(mut r, app)
                 }

@@ -1,0 +1,73 @@
+/// Tests for the autosave deadline: when a dirty file is due, and when it is not requeued.
+namespace vena.app
+
+test "an ineligible file has no deadline" {
+    let a = AutoSave {}
+    a.observe(false, 1, 0)
+    assert a.deadline().is_none()
+}
+
+test "becoming eligible schedules a save one second later" {
+    let a = AutoSave {}
+    a.observe(true, 1, 5_000_000_000)
+    assert a.deadline() == .Some(6_000_000_000)
+}
+
+test "enabling autosave on an already dirty file schedules it" {
+    let a = AutoSave {}
+    a.observe(false, 7, 0)
+    assert a.deadline().is_none()
+    a.observe(true, 7, 100)
+    assert a.deadline() == .Some(1_000_000_100)
+}
+
+test "take_due waits for the deadline, then fires once" {
+    let a = AutoSave {}
+    a.observe(true, 1, 0)
+    assert !a.take_due(999_999_999)
+    assert a.take_due(1_000_000_000)
+    assert a.deadline().is_none()
+    assert !a.take_due(2_000_000_000)
+}
+
+test "a failed save is not requeued for the same revision" {
+    let a = AutoSave {}
+    a.observe(true, 1, 0)
+    assert a.take_due(1_000_000_000)
+    a.observe(true, 1, 2_000_000_000)
+    assert a.deadline().is_none()
+    assert !a.take_due(9_000_000_000)
+}
+
+test "a new revision reschedules, even while a save is pending" {
+    let a = AutoSave {}
+    a.observe(true, 1, 0)
+    a.observe(true, 2, 500_000_000)
+    assert a.deadline() == .Some(1_500_000_000)
+    assert !a.take_due(1_000_000_000)
+    assert a.take_due(1_500_000_000)
+}
+
+test "a new revision after a fired save schedules again" {
+    let a = AutoSave {}
+    a.observe(true, 1, 0)
+    assert a.take_due(1_000_000_000)
+    a.observe(true, 2, 3_000_000_000)
+    assert a.deadline() == .Some(4_000_000_000)
+}
+
+test "becoming ineligible clears the pending save" {
+    let a = AutoSave {}
+    a.observe(true, 1, 0)
+    a.observe(false, 1, 10)
+    assert a.deadline().is_none()
+    assert !a.take_due(2_000_000_000)
+}
+
+test "re-enabling after ineligible schedules the same revision again" {
+    let a = AutoSave {}
+    a.observe(true, 1, 0)
+    a.observe(false, 1, 10)
+    a.observe(true, 1, 20)
+    assert a.deadline() == .Some(1_000_000_020)
+}

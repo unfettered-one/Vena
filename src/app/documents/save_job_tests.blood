@@ -1,0 +1,76 @@
+namespace vena.app
+
+test "a save runs on the worker and returns the stamp it wrote" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("vena-save-job")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("note.txt")?
+        std.sys.write_text(path, "old\n")?
+        let known = vena.stamp(path)
+        let (started, saved) = SaveWorker.run(|w| {
+            let req = SaveRequest { path: path.clone(), text: "new\n", ends: vena.Ends.Lf, bom: false, known: known }
+            let started = SaveWorker.start(w, move req)
+            (started, SaveWorker.wait(w))
+        })
+        assert started
+        assert saved is .Ok(_)
+        assert std.sys.Fs.read_text(path)? == "new\n"
+        assert vena.stamp(path) == .Some(saved.ok() ?? vena.Stamp {})
+    }
+}
+
+test "only one save is in flight until its result is polled" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("vena-save-job-busy")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("busy.txt")?
+        let (first, refused, saved, again, last) = SaveWorker.run(|w| {
+            let req = SaveRequest { path: path.clone(), text: "one\n", ends: vena.Ends.Lf, bom: false, known: .None }
+            let first = SaveWorker.start(w, move req)
+            let req = SaveRequest { path: path.clone(), text: "two\n", ends: vena.Ends.Lf, bom: false, known: .None }
+            let refused = !SaveWorker.start(w, move req)
+            let saved = SaveWorker.wait(w).is_ok()
+            let req = SaveRequest { path: path.clone(), text: "two\n", ends: vena.Ends.Lf, bom: false, known: .None }
+            let again = SaveWorker.start(w, move req)
+            let last = SaveWorker.wait(w).is_ok()
+            (first, refused, saved, again, last)
+        })
+        assert first && refused && saved && again && last
+        assert std.sys.Fs.read_text(path)? == "two\n"
+    }
+}
+
+test "poll is empty when idle and after wait has taken the result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("vena-save-job-poll")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("poll.txt")?
+        let (idle, started, waited, after) = SaveWorker.run(|w| {
+            let idle = SaveWorker.poll(w)
+            let req = SaveRequest { path: path.clone(), text: "p\n", ends: vena.Ends.Lf, bom: false, known: .None }
+            let started = SaveWorker.start(w, move req)
+            let waited = SaveWorker.wait(w)
+            let after = SaveWorker.poll(w)
+            (idle.is_none(), started, waited.is_ok(), after.is_none())
+        })
+        assert idle && started && waited && after
+        assert std.sys.Fs.read_text(path)? == "p\n"
+    }
+}
+
+test "a save against a changed file reports Changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("vena-save-job-changed")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("changed.txt")?
+        std.sys.write_text(path, "disk\n")?
+        let stale = vena.Stamp { modified: 0, len: 1 }
+        let result = SaveWorker.run(|w| {
+            let req = SaveRequest { path: path.clone(), text: "mine\n", ends: vena.Ends.Lf, bom: false, known: .Some(stale) }
+            let started = SaveWorker.start(w, move req)
+            (started, SaveWorker.wait(w))
+        })
+        assert result.0 && result.1 is .Err(.Changed)
+        assert std.sys.Fs.read_text(path)? == "disk\n"
+    }
+}

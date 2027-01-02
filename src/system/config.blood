@@ -1,0 +1,18 @@
+namespace vena
+
+/// A file in the Vena configuration folder for `os`: `VENA_HOME` when set, else the platform's config location.
+pub fn config_path_for(os: std.os.Os, filename: str) -> str needs { std.sys.Env } {
+    let flavor: std.path.PathFlavor = if os == .Windows { .Windows } else { .Posix }
+    let home = std.sys.Env.var("VENA_HOME") ?? ""
+    let folder = if !home.is_empty() { home.clone() } else {
+        match os {
+            .MacOs => std.path.join_in(flavor, std.sys.home_dir() ?? "", "Library/Application Support/Vena")
+            .Windows => std.path.join_in(flavor, std.sys.Env.var("APPDATA") ?? "", "Vena")
+            _ => {
+                let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+                std.path.join_in(flavor, if config.is_empty() { std.path.join_in(flavor, std.sys.home_dir() ?? "", ".config") } else { config }, "vena")
+            }
+        }
+    }
+    std.path.join_in(flavor, folder, filename)
+}

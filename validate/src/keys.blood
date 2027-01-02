@@ -25,10 +25,14 @@ const KEY_P: u16 = 35
 const KEY_J: u16 = 38
 const KEY_S: u16 = 1
 const KEY_RETURN: u16 = 36
+const KEY_COMMA: u16 = 43
+const KEY_SPACE: u16 = 49
 const KEY_ESCAPE: u16 = 53
 const KEY_F12: u16 = 111
 const KEY_LEFT: u16 = 123
 const KEY_DOWN: u16 = 125
+const KEY_RIGHT_BRACKET: u16 = 30
+const CMD_SHIFT: u64 = 0x120000
 
 fn press(pid: u64, code: u16, flags: u64 = 0) needs { MacKeys, std.sys.Clock } {
     for down in [true, false] {

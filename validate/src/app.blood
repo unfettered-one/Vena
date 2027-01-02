@@ -79,12 +79,10 @@ fn app_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys
 }
 
 fn command(pid: u64, name: str) needs { MacKeys, std.sys.Clock } {
-    press(pid, KEY_P, CMD)
-    wait(250)
-    types(pid, ">", 15)
-    wait(300)
+    press(pid, KEY_P, CMD_SHIFT)
+    wait(500)
     types(pid, name, 25)
-    wait(300)
+    wait(500)
     press(pid, KEY_RETURN)
     wait(500)
 }
@@ -157,7 +155,7 @@ fn git_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, s
     command(pid, "stage all")
     let staged = git_until_has(root, ["git", "diff", "--cached", "--name-only"], "b.txt")
     if !staged { command(pid, "stage all") }
-    let staged = staged && git_until_has(root, ["git", "diff", "--cached", "--name-only"], "a.txt")
+    let staged = git_until_has(root, ["git", "diff", "--cached", "--name-only"], "a.txt")
         && git_until_has(root, ["git", "diff", "--cached", "--name-only"], "b.txt")
     r.add("stage all stages every change", staged, git_run(root, ["git", "status", "--short"]))
     command(pid, "unstage all")
@@ -165,7 +163,8 @@ fn git_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, s
     command(pid, "stage all")
     let restaged = git_until_has(root, ["git", "diff", "--cached", "--name-only"], "a.txt")
     if !restaged { command(pid, "stage all") }
-    let restaged = restaged && git_until_has(root, ["git", "diff", "--cached", "--name-only"], "b.txt")
+    let restaged = git_until_has(root, ["git", "diff", "--cached", "--name-only"], "a.txt")
+        && git_until_has(root, ["git", "diff", "--cached", "--name-only"], "b.txt")
     command(pid, "commit message")
     types(pid, "first commit")
     command(pid, "commit staged")
@@ -208,6 +207,15 @@ fn git_use(mut r: Report, app: str, at: str) needs { MacKeys, std.sys.Process, s
     r.add("branch picker switches back to main", git_until_has(root, ["git", "branch", "--show-current"], "main"))
     press(pid, KEY_Q, CMD)
     r.add("quitting the git session", ends(mut c))
+}
+
+/// The source control check on its own. It opens the app once and leaves the rest of the suite out.
+fn git_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Vena opens for the git check. Leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-git") catch { std.sys.IoError { .. } => { r.add("temporary folder for git", false); return } }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    git_use(mut r, app, at) catch { std.sys.IoError { .. } => r.add("the git session starts", false) }
 }
 
 fn first_use(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {

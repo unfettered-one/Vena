@@ -135,10 +135,8 @@ pub fn App.save(mut s: App, i: u64) -> bool needs { std.sys.Fs } {
     s.sure = ""
     match vena.save(path, s.docs[i].code.text, s.docs[i].ends, s.docs[i].bom, known) {
         .Ok(stamp) => {
-            s.docs[i].stamp = .Some(stamp)
-            s.docs[i].saved = s.docs[i].code.version
-            s.docs[i].changed = false
-            s.git_old = true
+            let version = s.docs[i].code.version
+            s.saved_as(i, version, stamp)
             true
         }
         .Err(why) => {
@@ -155,6 +153,14 @@ pub fn App.save(mut s: App, i: u64) -> bool needs { std.sys.Fs } {
             false
         }
     }
+}
+
+/// Records a write of a file: the version it holds is saved, and the stamp is the one now on disk.
+pub fn App.saved_as(mut s: App, i: u64, version: u64, stamp: vena.Stamp) {
+    s.docs[i].stamp = .Some(stamp)
+    s.docs[i].saved = version
+    s.docs[i].changed = false
+    s.git_old = true
 }
 
 /// Gives a tab a new path, which the dialog has already asked about.
@@ -255,7 +261,11 @@ fn App.beat(mut s: App) needs { std.sys.Fs } {
         let .Some(known) = s.docs[i].stamp else { continue }
         let now = vena.stamp(s.docs[i].path)
         if now == .Some(known) { s.docs[i].changed = false; continue }
-        if s.docs[i].dirty() || now is .None { s.docs[i].changed = true; continue }
+        if s.docs[i].dirty() || now is .None {
+            if s.docs[i].dirty() && !s.docs[i].changed && s.preferences.editor.auto_save { s.say("${s.docs[i].name} changed on disk, so Auto Save won't write over it") }
+            s.docs[i].changed = true
+            continue
+        }
         let .Ok(f) = vena.load(s.docs[i].path) else { s.docs[i].changed = true; continue }
         let (caret, top, focused) = (s.docs[i].code.caret, s.docs[i].code.top, s.docs[i].code.focused)
         let code = vena.Code.of(f.text, s.docs[i].code.lang)

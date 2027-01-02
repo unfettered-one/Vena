@@ -1,0 +1,40 @@
+/// Decides when a dirty file is due for autosave, from its revision and a monotonic clock.
+namespace vena.app
+
+/// One second, in monotonic nanoseconds.
+priv const AUTOSAVE_DELAY_NS: u64 = 1_000_000_000
+
+/// Per-document autosave timer. Callers report eligibility and the revision on each change, with a
+/// monotonic `now` in nanoseconds.
+@derive(Copy)
+pub struct AutoSave {
+    eligible: bool = false
+    seen: u64 = 0
+    due: Option<u64> = .None
+}
+
+/// Becoming eligible, or a new revision while eligible, schedules a save one second out. Ineligible
+/// clears the timer. A repeated revision leaves the timer alone, even after `take_due`.
+pub fn AutoSave.observe(mut a: AutoSave, eligible: bool, revision: u64, now: u64) {
+    if !eligible {
+        a.eligible = false
+        a.due = .None
+        return
+    }
+    if a.eligible && a.seen == revision { return }
+    a.eligible = true
+    a.seen = revision
+    a.due = .Some(now + AUTOSAVE_DELAY_NS)
+}
+
+pub fn AutoSave.deadline(a: AutoSave) -> Option<u64> {
+    a.due
+}
+
+/// Disarms the timer when it is due, and returns true once for each due deadline.
+pub fn AutoSave.take_due(mut a: AutoSave, now: u64) -> bool {
+    let .Some(at) = a.due else { return false }
+    if now < at { return false }
+    a.due = .None
+    true
+}

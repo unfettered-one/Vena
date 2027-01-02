@@ -21,7 +21,7 @@ static NSString *text(const uint8_t *at, uint64_t len) {
     return [[NSString alloc] initWithBytes:at length:len encoding:NSUTF8StringEncoding] ?: @"";
 }
 
-static void add_item(NSMenu *menu, NSArray<NSString *> *parts, VenaMenu *target) {
+static void add_item(NSMenu *menu, NSArray<NSString *> *parts, VenaMenu *target, NSInteger at) {
     NSString *keys = parts[2];
     NSEventModifierFlags mods = NSEventModifierFlagCommand;
     unichar f = 0;
@@ -32,28 +32,41 @@ static void add_item(NSMenu *menu, NSArray<NSString *> *parts, VenaMenu *target)
     item.keyEquivalentModifierMask = mods;
     item.target = target;
     item.tag = parts[0].intValue;
-    [menu addItem:item];
+    if (at < 0) [menu addItem:item];
+    else [menu insertItem:item atIndex:MIN(at, menu.numberOfItems)];
 }
 
 // One line is one item: "id<tab>name<tab>keys". A line with only a name starts a menu, and an empty one is a divider.
+// The first menu is the app's own, so its items go after the About item. Later menus go after it and before Edit.
 void vena_mac_menus(const uint8_t *at, uint64_t len) {
     static VenaMenu *target;
     NSMenu *bar = NSApp.mainMenu;
     if (target || !bar) return;
     target = [VenaMenu new];
-    // The first menu is the app's own and the system's Edit menu follows it.
     NSInteger next = 1;
+    NSInteger sections = 0;
+    NSInteger appItemAt = -1;
     NSMenu *menu = nil;
     for (NSString *line in [text(at, len) componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
-        if (parts.count == 3) { add_item(menu, parts, target); continue; }
-        if (line.length == 0) { [menu addItem:NSMenuItem.separatorItem]; continue; }
-        NSInteger there = [bar indexOfItemWithTitle:line];
-        if (there < 0) {
-            NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:line action:nil keyEquivalent:@""];
-            top.submenu = [[NSMenu alloc] initWithTitle:line];
-            there = MIN(next, bar.numberOfItems);
-            [bar insertItem:top atIndex:there];
+        if (parts.count == 3) {
+            if (menu) add_item(menu, parts, target, appItemAt);
+            if (appItemAt >= 0) appItemAt++;
+            continue;
+        }
+        if (line.length == 0) { if (menu) [menu addItem:NSMenuItem.separatorItem]; continue; }
+        NSInteger there = 0;
+        if (sections++ == 0) {
+            appItemAt = 1;
+        } else {
+            appItemAt = -1;
+            there = [bar indexOfItemWithTitle:line];
+            if (there < 0) {
+                NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:line action:nil keyEquivalent:@""];
+                top.submenu = [[NSMenu alloc] initWithTitle:line];
+                there = MIN(next, bar.numberOfItems);
+                [bar insertItem:top atIndex:there];
+            }
         }
         menu = [bar itemAtIndex:there].submenu;
         next = there + 1;

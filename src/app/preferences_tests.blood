@@ -1,0 +1,44 @@
+/// Tests for Auto Save: the setting stays put when it can't be saved, and a failure is reported where the user is.
+namespace vena.app
+
+test "Auto Save without a preferences file only changes the window" {
+    provide { std.sys.MemFs } {
+        let s = App {}
+        assert s.set_auto_save(true)
+        assert s.preferences.editor.auto_save
+        assert !std.sys.Fs.exists("preferences.json")?
+    }
+}
+
+test "Auto Save is written to the preferences file before it changes" {
+    provide { std.sys.MemFs } {
+        let s = App { preferences_file: "config/preferences.json" }
+        assert s.set_auto_save(true)
+        assert s.preferences.editor.auto_save
+        assert vena.Preferences.load("config/preferences.json").editor.auto_save
+        assert s.set_auto_save(false)
+        assert !vena.Preferences.load("config/preferences.json").editor.auto_save
+    }
+}
+
+test "a failed save keeps the old Auto Save setting and reports it in the Settings panel" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("blocked", "not a folder")?
+        let s = App { preferences_file: "blocked/preferences.json", settings_on: true }
+        s.change_auto_save(true)
+        assert !s.preferences.editor.auto_save
+        assert !s.settings_error.is_empty()
+        assert s.note.is_empty()
+    }
+}
+
+test "a failed save outside the Settings panel shows a note" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("blocked", "not a folder")?
+        let s = App { preferences_file: "blocked/preferences.json" }
+        s.change_auto_save(true)
+        assert !s.preferences.editor.auto_save
+        assert s.settings_error.is_empty()
+        assert !s.note.is_empty()
+    }
+}

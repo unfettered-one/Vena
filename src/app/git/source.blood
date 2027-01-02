@@ -191,6 +191,12 @@ fn git_work_text(root: str, path: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.read_text(git_file_path(root, path)) ?? ""
 }
 
+/// Whether the working file still matches the diff's snapshot, normalized the way Diff.of stores it.
+fn git_work_matches(d: vena.Diff, work: str) -> bool {
+    let fresh = vena.Diff.of(vena.DiffSpec { key: d.key.clone(), title: d.title.clone(), old_text: "", new_text: work.clone(), old_label: "", new_label: "" })
+    fresh.new_text == d.new_text
+}
+
 fn git_write_work(root: str, path: str, text: str) -> bool needs { std.sys.Fs } {
     let full = git_file_path(root, path)
     let raw = std.sys.Fs.read_text(full) ?? ""
@@ -251,6 +257,12 @@ pub fn App.diff_revert_hunk(mut s: App, h: u64) needs { std.sys.Fs } {
         return
     }
     let .Some(text) = next else { return }
+    if !d.matches_new(git_work_text(d.root, d.path)) {
+        let name = vena.base(d.path)
+        s.docs[s.at].diff = .Some(move d)
+        s.say("$name changed on disk. Review the diff again before reverting.")
+        return
+    }
     if !git_write_work(d.root, d.path, text) {
         s.docs[s.at].diff = .Some(move d)
         s.say("The file couldn't be written")

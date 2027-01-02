@@ -43,7 +43,7 @@ priv fn command_symbol(c: Command) -> str {
         .GitCommitPush | .GitCommitSync => "checkmark.arrow.trianglehead.counterclockwise", .GitAmend => "pencil.circle", .GitUndoCommit => "arrow.uturn.backward"
         .GitNewWorktree | .GitOpenWorktree => "folder.badge.plus"
         .GitNextChange => "arrow.down", .GitPreviousChange => "arrow.up"
-        .GitOpenRepository => "folder"
+        .GitOpenRepository => "folder", .Settings => "gearshape", .ToggleAutoSave => "timer"
     }
 }
 

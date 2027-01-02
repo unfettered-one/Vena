@@ -21,19 +21,7 @@ pub fn session_path() -> str needs { std.sys.Env } {
 }
 
 priv fn session_path_for(os: std.os.Os) -> str needs { std.sys.Env } {
-    let flavor: std.path.PathFlavor = if os == .Windows { .Windows } else { .Posix }
-    let home = std.sys.Env.var("VENA_HOME") ?? ""
-    let folder = if home.is_empty() {
-        match os {
-            .MacOs => std.path.join(std.sys.home_dir() ?? "", "Library/Application Support/Vena")
-            .Windows => std.path.join_in(flavor, std.sys.Env.var("APPDATA") ?? "", "Vena")
-            _ => {
-                let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-                std.path.join(if config.is_empty() { std.path.join(std.sys.home_dir() ?? "", ".config") } else { config }, "vena")
-            }
-        }
-    } else { home.clone() }
-    std.path.join_in(flavor, folder, "session.json")
+    config_path_for(os, "session.json")
 }
 
 pub fn Session.load(path: str) -> Session needs { std.sys.Fs } {

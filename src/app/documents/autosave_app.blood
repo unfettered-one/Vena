@@ -1,0 +1,190 @@
+/// Writes dirty files in the background a second after their last change, when Auto Save is on.
+namespace vena.app
+
+/// The file a background write is saving, and the text version it saves.
+pub struct AutoFlight { path: str = "", version: u64 = 0 }
+
+/// Whether Auto Save is on, and the write in flight, if any.
+pub struct AutoState { on: bool = false, flight: Option<AutoFlight> = .None }
+
+/// What a background write needs, copied when it starts.
+pub struct AutoRequest {
+    path: str
+    version: u64
+    text: str
+    ends: vena.Ends
+    bom: bool
+    known: vena.Stamp
+}
+
+/// Whether a command can change files on disk or close the files that are open. Navigation, editing and settings cannot.
+pub fn command_writes(c: Command) -> bool {
+    match c {
+        .Save | .SaveAs | .SaveAll | .CloseTab | .CloseFolder | .OpenFolder | .MakeFile | .NewFolder | .Rename | .Duplicate => true
+        .PasteFile | .Trash | .UndoFile | .Quit | .GitStageAll | .GitUnstageAll | .GitCommit | .GitFetch | .GitPull | .GitPush => true
+        .GitSync | .GitPublish | .GitContinue | .GitAbort | .GitSwitchBranch | .GitNewBranch | .GitStash | .GitApplyStash => true
+        .GitPopStash | .GitCommitPush | .GitCommitSync | .GitAmend | .GitUndoCommit | .GitNewWorktree | .GitOpenWorktree | .GitOpenRepository => true
+        _ => false
+    }
+}
+
+/// Keys of the file tree that can rename, make, trash, paste or undo files. Arrows and the rest only move.
+fn tree_key_writes(key: ui.KeyIn) -> bool {
+    match key {
+        .Enter | .Backspace | .Delete | .F { .. } | .Char { .. } => true
+        _ => false
+    }
+}
+
+/// Whether a message can write or move files. Only these wait for a running background write; typing, scrolling, drawing and settings never do.
+pub fn App.writes_files(s: App, m: Msg) -> bool {
+    match m {
+        .Do(c) | .MenuPick(c) => command_writes(c)
+        .MenuTake => s.menu_writes()
+        .Pick(i) => s.pick_writes(i)
+        .Picked => s.pick_writes(s.mark)
+        .Act(.Press { .. }, _) => s.files.making.is_some()
+        .TreeKey(key, _) => tree_key_writes(key)
+        .Answer(_) | .Close(_) | .Quit | .Project(_) | .Made | .TreeUp { .. } => true
+        .GitRun(_) | .GitStageAll | .GitUnstageAll | .GitCommit | .GitSyncAnswer(_) | .GitAbortAnswer(_) | .GitConflictChoice(_) => true
+        .GitChoiceTake(_) | .GitToggle(_) | .GitDiscard(_) | .GitRevertYes | .GitKey(_, _) => true
+        .DiffStage | .DiffRevert | .DiffHunk(_) | .DiffStageHunk(_) => true
+        _ => false
+    }
+}
+
+fn App.menu_writes(s: App) -> bool {
+    let .Some(m) = s.menu else { return false }
+    let .Some(i) = m.mark else { return false }
+    if i >= m.rows.len() { return false }
+    let .Some(c) = m.rows[i] else { return false }
+    command_writes(c)
+}
+
+/// Picks from the palette: a command that writes, or a remote, can write; a file or a line cannot.
+fn App.pick_writes(s: App, i: u64) -> bool {
+    match s.list {
+        .Some(.Commands) => {
+            let all = s.commands()
+            i < all.len() && command_writes(COMMANDS[all[i]].0)
+        }
+        .Some(.Remotes) => true
+        _ => false
+    }
+}
+
+/// Holds a message that writes files while a background write is running, until that write is applied. Beat waits too, so the file is not reloaded mid-write.
+pub fn App.auto_before(mut s: App, w: view SaveWorker, mut st: AutoState, m: Msg) -> bool {
+    if st.flight.is_none() { return false }
+    if s.writes_files(m) {
+        s.auto_wait(w, mut st)
+        return false
+    }
+    m is .Beat
+}
+
+/// Waits for the write in flight, and applies it. Parks on the worker; does nothing when no write is in flight.
+pub fn App.auto_wait(mut s: App, w: view SaveWorker, mut st: AutoState) {
+    let .Some(f) = std.mem.take(mut st.flight) else { return }
+    let result = SaveWorker.wait(w)
+    let _ = s.auto_applied(f.path, f.version, result)
+}
+
+/// Applies the write in flight if it is done. Says whether the window needs to be drawn again.
+pub fn App.auto_poll(mut s: App, w: view SaveWorker, mut st: AutoState) -> bool {
+    if st.flight.is_none() { return false }
+    let .Some(result) = SaveWorker.poll(w) else { return false }
+    let .Some(f) = std.mem.take(mut st.flight) else { return false }
+    s.auto_applied(f.path, f.version, result)
+}
+
+/// Whether a background write may start now: Auto Save is on, and nothing is waiting on the files. Shared by starting and by the wait for the next timer.
+pub fn App.auto_open(s: App, busy: bool) -> bool {
+    s.preferences.editor.auto_save && !busy && s.leave.is_none() && s.ask.is_none() && s.git_running.is_none() && s.git_pending.is_none() && s.git_choice.is_none() && s.git_confirm.is_none() && !s.git_sync_confirm && !s.git_abort_confirm
+}
+
+/// Autosave timers for every file. They are set from the revision of the text, which undo does not reset. Turning the setting off clears them once.
+pub fn App.auto_observe(mut s: App, mut st: AutoState, now: u64) {
+    if !s.preferences.editor.auto_save {
+        if st.on {
+            st.on = false
+            for i in 0..s.docs.len() { s.docs[i].autosave.observe(false, 0, now) }
+        }
+        return
+    }
+    st.on = true
+    for i in 0..s.docs.len() {
+        let eligible = s.docs[i].diff.is_none() && !s.docs[i].path.is_empty() && s.docs[i].stamp.is_some() && !s.docs[i].changed && s.docs[i].dirty()
+        let revision = s.docs[i].code.revision
+        s.docs[i].autosave.observe(eligible, revision, now)
+    }
+}
+
+/// Starts the one due write, when the gate is open and nothing is in flight. The timers are refreshed first.
+pub fn App.auto_turn(mut s: App, w: view SaveWorker, mut st: AutoState, busy: bool) {
+    let now = s.now
+    s.auto_observe(mut st, now)
+    if st.flight.is_some() || !s.auto_open(busy) { return }
+    let due: Option<AutoRequest> = s.auto_request(now)
+    if move due is .Some(req) {
+        let AutoRequest { path, version, text, ends, bom, known } = move req
+        let save = SaveRequest { path: path.clone(), text: move text, ends, bom, known: .Some(known) }
+        if SaveWorker.start(w, move save) {
+            st.flight = .Some(AutoFlight { path, version })
+        }
+    }
+}
+
+/// Milliseconds until the next due write, while a write could start. `None` when the gate is shut, so the window waits for input instead of spinning.
+pub fn App.auto_wait_ms(s: App, now: u64, busy: bool) -> Option<u64> {
+    if !s.auto_open(busy) { return .None }
+    let best: Option<u64> = .None
+    for d in s.docs {
+        let .Some(at) = d.autosave.deadline() else { continue }
+        let ms = if at > now { (at - now) / 1_000_000 + 1 } else { 0 }
+        best = .Some(match best { .Some(b) => std.num.min(b, ms), .None => ms })
+    }
+    best
+}
+
+/// The one due write, with its text copied now. Nothing is copied when no write is due.
+fn App.auto_request(mut s: App, now: u64) -> Option<AutoRequest> {
+    for i in 0..s.docs.len() {
+        if !s.docs[i].autosave.take_due(now) { continue }
+        let .Some(known) = s.docs[i].stamp else { continue }
+        if !s.docs[i].dirty() || s.docs[i].changed || s.docs[i].diff.is_some() || s.docs[i].path.is_empty() { continue }
+        return .Some(AutoRequest {
+            path: s.docs[i].path.clone(),
+            version: s.docs[i].code.version,
+            text: s.docs[i].code.text.clone(),
+            ends: s.docs[i].ends,
+            bom: s.docs[i].bom,
+            known,
+        })
+    }
+    .None
+}
+
+/// Applies a finished background write. A newer edit stays dirty; a failed write stays dirty and says so once. Says whether a file was found to apply to.
+pub fn App.auto_applied(mut s: App, path: str, version: u64, result: Result<vena.Stamp, vena.SaveError>) -> bool {
+    let at = s.docs.len()
+    for i in 0..s.docs.len() {
+        if s.docs[i].diff.is_none() && s.docs[i].path == path { at = i; break }
+    }
+    if at >= s.docs.len() { return false }
+    match result {
+        .Ok(stamp) => s.saved_as(at, version, stamp)
+        .Err(why) => {
+            let name = s.docs[at].name.clone()
+            match why {
+                .Changed => {
+                    s.docs[at].changed = true
+                    s.say("$name changed on disk, so it wasn't auto-saved")
+                }
+                .Denied => s.say("$name wasn't auto-saved: permission denied")
+                .Failed => s.say("$name wasn't auto-saved")
+            }
+        }
+    }
+    true
+}

@@ -1,0 +1,58 @@
+/// The Settings panel, a box over the window with the editor preferences.
+namespace vena.app
+
+/// The On/Off switch of Auto Save, which takes the focus when the panel opens.
+fn settings_toggle_id() -> ui.Id { ui.key("root").child("settings").child("sheet").child("auto").child("switch").child("action") }
+
+fn settings_panel(s: App, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let look = over(mut v)
+    v.col("settings", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
+        v.on_click(.Escape)
+        shortcuts(s, mut v)
+        let box = sheet(mut v, l, std.num.min(width - 40.0, 460.0))
+        v.col("sheet", ui.Box { gap: 14.0, pad: ui.Insets.all(22.0), ..box }) { mut v =>
+            v.describe_dialog()
+            v.text("title", "Settings", words(mut v, l.ink, 17.0, ui.FACE_SEMIBOLD))
+            v.text("section", "Editor", words(mut v, l.quiet, 11.5, ui.FACE_SEMIBOLD))
+            let on = s.preferences.editor.auto_save
+            setting_row(mut v, l, "auto", "Auto Save", "Saves one second after you stop editing.", on, .SettingsAutoSave(!on))
+            if !s.settings_error.is_empty() {
+                let parts = s.settings_error.split(". ")
+                for i in 0..parts.len() {
+                    let line = if i + 1 < parts.len() { "${parts[i]}." } else { parts[i].clone() }
+                    v.text_box("error$i", line, .Fill, .Fixed(16.0), words(mut v, l.bad, 12.0, ui.FACE_REGULAR))
+                }
+            }
+            v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+            v.row("actions", ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                dialog_button(mut v, l, "done", "Done", .Primary, .SettingsClose)
+            }
+        }
+    }
+}
+
+/// A setting with a title, a help line, and an On/Off switch at its right. A later toggle uses this row with its own message.
+priv fn setting_row(mut v: ui.View<Msg>, l: Look, key: str, title: str, help: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.text_box("title", title, .Fill, .Fixed(18.0), words(mut v, l.ink, 13.5, ui.FACE_MEDIUM))
+            v.text_box("help", help, .Fill, .Fixed(16.0), words(mut v, l.quiet, 12.0, ui.FACE_REGULAR))
+        }
+        switch(mut v, l, "$title, ${if on { "on" } else { "off" }}", on, move msg)
+    }
+}
+
+/// An On/Off switch. Its label says the state, so it reads the same without colour.
+priv fn switch(mut v: ui.View<Msg>, l: Look, name: str, on: bool, move msg: Msg) {
+    v.stack("switch", ui.Box { w: .Fixed(52.0), h: .Fixed(28.0) }) { mut v =>
+        let look = v.style(ui.Style {
+            font: ui.Font { align: .Center, ..app_font(12.0, ui.FACE_MEDIUM) }, color: .Some(if on { accent_ink(l.accent) } else { l.soft })
+            bg: .Some(if on { l.accent } else { l.chrome }), hover_bg: .Some(if on { l.accent } else { l.lit }), pressed_bg: .Some(if on { l.accent } else { l.lit })
+            border: .Some(l.edge), border_w: 1.0, radius: 14.0, focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", if on { "On" } else { "Off" }, .Fill, .Fill, look, move msg)
+        v.describe(0u8, name)
+    }
+}

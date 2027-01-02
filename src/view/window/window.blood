@@ -29,8 +29,9 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
         if s.git_detail is .Some(detail) { git_detail_card(s, mut v, detail, size.w) }
         if s.git_conflict is .Some(conflict) { git_conflict_card(s, mut v, conflict, size.w) }
         if s.git_choice is .Some(choice) { git_choice_card(s, mut v, choice, size.w) }
+        if s.settings_on { settings_panel(s, mut v, size.w) }
     }
-    if s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None && !s.git_sync_confirm && !s.git_abort_confirm && s.git_detail.is_none() && s.git_conflict.is_none() && s.git_choice.is_none() { shortcuts(s, mut v) }
+    if s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None && !s.git_sync_confirm && !s.git_abort_confirm && s.git_detail.is_none() && s.git_conflict.is_none() && s.git_choice.is_none() && !s.settings_on { shortcuts(s, mut v) }
 }
 
 /// The edge of the sidebar, which can be dragged.
@@ -58,6 +59,10 @@ priv fn grip(s: App, mut v: ui.View<Msg>, at: f32) {
 
 /// A box over the window blocks the keys that are declared outside it, so an open box declares them itself.
 priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
+    if s.settings_on {
+        v.key(.Escape, ui.Mods {}, .SettingsClose)
+        return
+    }
     v.key(.Escape, ui.Mods {}, .Escape)
     if s.git_choice.is_some() {
         v.key(.Up, ui.Mods {}, .GitChoiceMark(false))
@@ -97,6 +102,7 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'l' }, cmd, .Do(.GoLine))
     v.key(.Char { ch: 'i' }, cmd, .Do(.Describe))
     v.key(.Char { ch: 'b' }, cmd, .Do(.ToggleSide))
+    v.key(.Char { ch: ',' }, cmd, .Do(.Settings))
     v.key(.Char { ch: 'j' }, cmd, .Do(.ToggleTerm))
     v.key(.Char { ch: '`' }, ui.Mods { ctrl: vena.MAC, cmd: !vena.MAC }, .Do(.ToggleTerm))
     v.key(.F { n: 12 }, ui.Mods {}, .Do(.Define))

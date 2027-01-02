@@ -1,0 +1,60 @@
+namespace vena
+
+test "preferences live beside the session file and honor VENA_HOME" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("APPDATA", "C:\\Users\\me\\AppData\\Roaming")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+        assert preferences_path_for(.MacOs) == "/home/me/Library/Application Support/Vena/preferences.json"
+        assert preferences_path_for(.Windows) == "C:\\Users\\me\\AppData\\Roaming\\Vena\\preferences.json"
+        assert preferences_path_for(.Linux) == "/home/me/.config/vena/preferences.json"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/elsewhere")
+        assert preferences_path_for(.Linux) == "/elsewhere/vena/preferences.json"
+        std.sys.Env.Test.set("VENA_HOME", "custom config")
+        assert preferences_path_for(.MacOs) == "custom config/preferences.json"
+        assert preferences_path_for(.Windows) == "custom config\\preferences.json"
+        assert preferences_path() == preferences_path_for(std.os.target())
+    }
+}
+
+test "preferences default when the file is missing, malformed or has the wrong shape" {
+    provide { std.sys.MemFs } {
+        let path = "preferences.json"
+        assert !Preferences.load(path).editor.auto_save
+        for text in ["", "{", "[]", r#"{"editor":5}"#, r#"{"editor":{"auto_save":"yes"}}"#, "{} {}"] {
+            std.sys.write_text(path, text)?
+            assert !Preferences.load(path).editor.auto_save
+        }
+        std.sys.Fs.write(path, [255])?
+        assert !Preferences.load(path).editor.auto_save
+    }
+}
+
+test "preferences default absent fields and ignore unknown fields" {
+    provide { std.sys.MemFs } {
+        let path = "preferences.json"
+        std.sys.write_text(path, r#"{"theme":"dark", "editor":{"unknown":true}}"#)?
+        assert !Preferences.load(path).editor.auto_save
+        std.sys.write_text(path, r#"{"editor":{"auto_save":true}}"#)?
+        assert Preferences.load(path).editor.auto_save
+    }
+}
+
+test "preferences store atomically, create parents and round trip" {
+    provide { std.sys.MemFs } {
+        let path = "config/vena/preferences.json"
+        assert Preferences.store(Preferences { editor: EditorPreferences { auto_save: true } }, path)
+        assert Preferences.load(path).editor.auto_save
+        assert Preferences.store(Preferences {}, path)
+        assert !Preferences.load(path).editor.auto_save
+    }
+}
+
+test "preferences report write failures" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("blocked", "not a folder")?
+        assert !Preferences.store(Preferences {}, "blocked/preferences.json")
+        std.sys.Fs.make_dir_all("config/vena")?
+        assert !Preferences.store(Preferences {}, "config/vena")
+    }
+}

@@ -12,8 +12,18 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
     match move msg {
         .Start => if s.docs.is_empty() { cmds.focus(ui.key("root")) } else { cmds.focus(code_id()) }
         .Beat => s.beat()
-        .Quit => s.part(.App, mut cmds)
-        .Do(c) => { s.list = .None; s.run(c, mut cmds) }
+        .Quit => {
+            if s.settings_on { s.close_settings(mut cmds) }
+            s.part(.App, mut cmds)
+        }
+        .Do(c) => {
+            if s.settings_on {
+                if c is .Quit { s.close_settings(mut cmds) }
+                else if !(c is .Settings) { return }
+            }
+            s.list = .None
+            s.run(c, mut cmds)
+        }
         .Act(a, p) => {
             if s.at >= s.docs.len() { return }
             if a is .Press { .. } && s.files.making is .Some(_) { s.make(mut cmds) }
@@ -167,6 +177,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Pick(i) => s.take(i, mut cmds)
         .Picked => s.take(s.mark, mut cmds)
         .Escape => {
+            if s.settings_on { s.close_settings(mut cmds); return }
             if s.git_choice.is_some() { s.git_choice = .None; cmds.focus(code_id()); return }
             if s.git_abort_confirm { s.git_abort_confirm = false; return }
             if s.git_conflict.is_some() { s.git_conflict = .None; cmds.focus(code_id()); return }
@@ -230,6 +241,8 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .TermClose(i) => s.drop_term(i, mut cmds)
         .Split(y) => { s.term_h = std.num.clamp(s.win.h - STATUS_H - y, 90.0, std.num.max(s.win.h - 220.0, 90.0)); s.term_hot = true; s.pointer = .ResizeNS }
         .TermWake | .Nothing => {}
+        .SettingsClose => s.close_settings(mut cmds)
+        .SettingsAutoSave(on) => s.change_auto_save(on)
     }
     if !choosing && s.git_choice.is_some() { cmds.focus(ui.key("root").child("git-choice").child("sheet").child("name")) }
 }

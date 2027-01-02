@@ -30,6 +30,7 @@ test "diff pane draws changes and switches layout and change position" {
 test "diff pane reverts one hunk in the working file" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
+        std.sys.write_text("/work/plan.txt", "red\nBLUE\nred\n")?
         let diff = vena.Diff.of(vena.DiffSpec {
             key: "git|/work|plan.txt|work", title: "plan.txt",
             old_text: "red\nblue\nred\n", new_text: "red\nBLUE\nred\n",

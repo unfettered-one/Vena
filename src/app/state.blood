@@ -121,6 +121,8 @@ pub enum Msg {
     TermClose(u64)
     TermWake
     Split(f32)
+    SettingsClose
+    SettingsAutoSave(bool)
     Nothing
 }
 
@@ -151,6 +153,7 @@ pub struct Doc {
     changed: bool = false
     /// Only looked at, so the next file takes its tab.
     glance: bool = false
+    autosave: AutoSave = AutoSave {}
 }
 
 pub fn Doc.dirty(d: Doc) -> bool { d.code.version != d.saved }
@@ -275,6 +278,10 @@ pub struct App {
     git_confirm: Option<Discard> = .None
     side_hot: bool = false
     term_hot: bool = false
+    settings_on: bool = false
+    settings_error: str = ""
+    preferences: vena.Preferences = vena.Preferences {}
+    preferences_file: str = ""
 }
 
 const FONT: f32 = 13.0
