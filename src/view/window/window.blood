@@ -46,6 +46,7 @@ priv fn grip(s: App, mut v: ui.View<Msg>, at: f32) {
                 v.rect("r", ui.Box { w: .Fixed(if hot { 2.0 } else { 1.0 }), h: .Fill, style: v.style(ui.Style { bg: .Some(if hot { l.accent } else { l.edge }), radius: 1.0 }) })
             }
         }
+        v.cursor(.ResizeEW)
         v.on_input({ move e => match e.kind {
             .Down { button: .Left, .. } => .Take
             .Move => if e.x < 0.0 || e.x > 6.0 { .Send(.Width(e.rect.x + e.x)) }

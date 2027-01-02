@@ -106,6 +106,7 @@ fn App.run(mut s: App, c: Command, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
         .Redo => s.act(.Redo)
         .Comment => s.act(.Comment)
         .Find => {
+            if s.side_on && s.side is .Files && s.files.focused { cmds.focus(sift_id()); return }
             if s.at >= s.docs.len() { return }
             let picked = s.docs[s.at].code.selected()
             if !picked.is_empty() && picked.len() < 200 && !picked.contains("\n") { s.find.needle = move picked }

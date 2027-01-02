@@ -1,0 +1,78 @@
+/// Checks the sidebar in the real app: ⌘F goes to the file filter while the tree has the focus, Enter in the
+/// filter opens the first match, and ⌘F in the code still finds and selects inside the open file.
+namespace vena_validate
+
+const SIDEBAR_MAIN: str = "namespace sidebar\n\npub fn main() -> u8 { 0 }\n"
+const SIDEBAR_OTHER: str = "namespace other\n\npub fn helper() -> u8 { 1 }\n"
+const SIDEBAR_MARK: str = "MARKER"
+const SIDEBAR_REPLACED: str = "REPLACED"
+
+/// A project with two files whose names differ, so the filter can single one out.
+fn sidebar_fixture(p: Spot) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(p.folder)?
+    std.sys.Fs.make_dir_all(p.home)?
+    std.sys.write_text(p.file, SIDEBAR_MAIN)?
+    std.sys.write_text("${p.folder}/other.blood", SIDEBAR_OTHER)?
+}
+
+fn sidebar_use(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    sidebar_fixture(p)?
+    let c = p.start([p.folder.clone()])?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("the sidebar app starts", alive(pid))
+    let other_path = "${p.folder}/other.blood"
+
+    // ⇧E puts the keyboard in the file tree. ⌘F there has to reach the filter; typing "other" narrows the
+    // tree to other.blood, and Enter opens it. The marker must land in other.blood, not in main.blood.
+    press(pid, KEY_E, CMD_SHIFT)
+    wait(500)
+    press(pid, KEY_F, CMD)
+    wait(500)
+    types(pid, "other")
+    wait(700)
+    press(pid, KEY_RETURN)
+    wait(700)
+    types(pid, SIDEBAR_MARK)
+    wait(400)
+    press(pid, KEY_S, CMD)
+    wait(700)
+    let opened_other = read(other_path)
+    r.add("⌘F in the file sidebar filters the files and Enter opens the match",
+        opened_other.contains(SIDEBAR_MARK) && !read(p.file).contains(SIDEBAR_MARK), sidebar_fail(other_path, p.file))
+
+    // With other.blood open and the keyboard in the code, ⌘F belongs to the file again: it finds "helper"
+    // and selects it, so typing REPLACED swaps that word on disk when ⌘S saves.
+    press(pid, KEY_F, CMD)
+    wait(500)
+    types(pid, "helper")
+    wait(700)
+    press(pid, KEY_ESCAPE)
+    wait(400)
+    types(pid, SIDEBAR_REPLACED)
+    wait(400)
+    press(pid, KEY_S, CMD)
+    wait(700)
+    let replaced = read(other_path)
+    r.add("⌘F in the code finds and selects inside the open file",
+        replaced.contains(SIDEBAR_REPLACED) && !replaced.contains("helper") && read(p.file) == SIDEBAR_MAIN,
+        sidebar_fail(other_path, p.file))
+
+    press(pid, KEY_Q, CMD)
+    r.add("quitting the sidebar session", ends(mut c))
+}
+
+/// Both project files, so a failed check shows where the text landed.
+fn sidebar_fail(other: str, main: str) -> str needs { std.sys.Fs } {
+    "      other.blood holds:\n${read(other)}\n      main.blood holds:\n${read(main)}"
+}
+
+/// The sidebar check on its own: it opens the app once and leaves the rest of the suite out.
+fn sidebar_checks(mut r: Report, app: str) needs { MacKeys, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Vena opens for the sidebar check. Leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-sidebar") catch { std.sys.IoError { .. } => { r.add("temporary folder for the sidebar", false); return } }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    let p = Spot { app: app.clone(), home: "$at/home", folder: "$at/project", file: "$at/project/main.blood" }
+    sidebar_use(mut r, p) catch { std.sys.IoError { .. } => r.add("the sidebar launch starts", false) }
+}

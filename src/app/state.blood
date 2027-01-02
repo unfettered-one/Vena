@@ -69,6 +69,7 @@ pub enum Msg {
     DiffChange(vena.DiffStep)
     DiffMode(vena.DiffLayout)
     DiffGrip(bool)
+    DiffEnd(bool)
     DiffDrag(f32)
     DiffScrollTo(f32, vena.DiffPane)
     DiffHot(bool)
@@ -89,12 +90,12 @@ pub enum Msg {
     TreeLetter(str)
     Over(Option<u64>)
     Sift(str)
+    SiftPick
     Slide(f32)
     MenuMark(bool)
     MenuTake
     MenuPick(Command)
     Width(f32)
-    Point(ui.PointerCursor)
     Project(u64)
     Make(str)
     Made
@@ -193,7 +194,6 @@ pub struct App {
     look: Look = Look.of(true, 0x0a84ff)
     /// The window has these colours too.
     dressed: bool = false
-    pointer: ui.PointerCursor = .Default
     /// The folders that were open before, the last one first.
     projects: Vec<str> = []
     terms: Vec<vena.Term> = []

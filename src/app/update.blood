@@ -125,6 +125,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .DiffChange(step) => s.diff_change(step)
         .DiffMode(layout) => s.diff_mode(layout)
         .DiffGrip(on) => s.diff_grip(on)
+        .DiffEnd(over) => s.diff_end(over)
         .DiffDrag(x) => s.diff_drag(x)
         .DiffScrollTo(ratio, pane) => s.diff_scroll_to(ratio, pane)
         .DiffHot(on) => s.diff_hot(on)
@@ -133,8 +134,8 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .DiffRevert => s.diff_revert_file()
         .DiffStage => s.diff_stage_file()
         .GitOver(i) => s.git_over = i
-        .SideHot(on) => { s.side_hot = on; s.pointer = if on { .ResizeEW } else { .Default } }
-        .TermHot(on) => { s.term_hot = on; s.pointer = if on { .ResizeNS } else { .Default } }
+        .SideHot(on) => s.side_hot = on
+        .TermHot(on) => s.term_hot = on
         .Show(side) => {
             if s.side_on && s.side == side { s.side_on = false; return }
             s.side = side
@@ -153,12 +154,18 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .TreeLetter(t) => s.tree_letter(t)
         .Over(i) => s.files.over = i
         .Sift(t) => s.filter(t)
+        .SiftPick => {
+            if s.files.sifted.is_empty() { return }
+            let path = vena.join(s.folder, s.files.sifted[0].clone())
+            s.filter("")
+            s.peek(path, false)
+            cmds.focus(code_id())
+        }
         .Slide(dy) => s.scroll_side(dy)
         .MenuMark(down) => s.menu_mark(down)
         .MenuTake => if s.menu is .Some(m) && m.mark is .Some(i) && i < m.rows.len() && m.rows[i] is .Some(c) { s.menu = .None; s.run(c, mut cmds) }
         .MenuPick(c) => { s.menu = .None; s.run(c, mut cmds) }
-        .Width(w) => { s.side_w = std.num.clamp(w, SIDE_LEAST, SIDE_MOST); s.side_hot = true; s.pointer = .ResizeEW; s.keep = true }
-        .Point(p) => s.pointer = p
+        .Width(w) => { s.side_w = std.num.clamp(w, SIDE_LEAST, SIDE_MOST); s.side_hot = true; s.keep = true }
         .Project(i) => if i < s.projects.len() { let path = s.projects[i].clone(); s.part(.Folder(path), mut cmds) }
         .Make(name) => if std.mem.replace(mut s.files.making, .None) is .Some(m) { s.files.making = .Some(Making { text: move name, ..m }) }
         .Made => s.make(mut cmds)
@@ -239,7 +246,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             if vena.term_input(e, metrics, size, context, mut s.terms[s.term_at].scroll) is .Some(p) { s.terms[s.term_at].input(p, s.now) }
         }
         .TermClose(i) => s.drop_term(i, mut cmds)
-        .Split(y) => { s.term_h = std.num.clamp(s.win.h - STATUS_H - y, 90.0, std.num.max(s.win.h - 220.0, 90.0)); s.term_hot = true; s.pointer = .ResizeNS }
+        .Split(y) => { s.term_h = std.num.clamp(s.win.h - STATUS_H - y, 90.0, std.num.max(s.win.h - 220.0, 90.0)); s.term_hot = true }
         .TermWake | .Nothing => {}
         .SettingsClose => s.close_settings(mut cmds)
         .SettingsAutoSave(on) => s.change_auto_save(on)

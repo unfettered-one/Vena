@@ -111,6 +111,46 @@ test "the palette keeps its input inside one card" {
     }
 }
 
+test "⌘F in the file sidebar goes to the filter, and ⌘F in the code still finds in the file" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.event(.Focus { id: rows_id() })
+        t.letter('f')
+        assert t.scene.focused() == sift_id() && !t.app.find.on
+        t.write("deep")
+        t.write("")
+        t.press(.Escape)
+        assert !t.app.sifting() && t.scene.focused() == rows_id()
+        t.edit("/work/plan.txt")
+        t.letter('f')
+        assert t.scene.focused() == find_id() && t.app.find.on
+    }
+}
+
+test "Enter in the file filter opens the first match and clears the filter" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.event(.Focus { id: rows_id() })
+        t.letter('f')
+        t.write("deep")
+        assert t.app.row_count() == 1
+        t.press(.Enter)
+        assert t.doc().name == "deep.ts" && !t.app.sifting() && t.scene.focused() == code_id()
+    }
+}
+
+test "the sidebar toolbar has no search button, and the filter field is still there" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.app.side = .Files
+        t.app.side_on = true
+        t.paint()
+        assert t.scene.rect_of(side_id().child("search")) is .None
+        assert t.scene.rect_of(sift_id()) is .Some(_)
+    }
+}
+
 test "a search of the folder opens the line it found" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?

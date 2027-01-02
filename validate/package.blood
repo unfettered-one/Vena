@@ -1,7 +1,7 @@
 /// Checks that all of Vena works: its code, its tests, its build and the real app.
 Package {
     name: "vena_validate"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     entry: "vena_validate.main"
     ffi: Ffi {

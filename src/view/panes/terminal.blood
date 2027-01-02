@@ -7,6 +7,7 @@ priv fn dock(s: App, mut v: ui.View<Msg>, lay: Lay) {
         v.col("edge", ui.Box { h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(s.look.chrome) }) }) { mut v =>
             v.rect("line", ui.Box { h: .Fixed(if hot { 2.0 } else { 1.0 }), style: v.style(ui.Style { bg: .Some(if hot { s.look.accent } else { s.look.edge }) }) })
         }
+        v.cursor(.ResizeNS)
         v.on_input({ move e => match e.kind {
             .Down { button: .Left, .. } => .Take
             .Move => if e.rect.y > 0.0 && e.y != 0.0 && (e.y < 0.0 || e.y > 5.0) { .Send(.Split(e.rect.y + e.y)) }

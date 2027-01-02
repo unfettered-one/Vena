@@ -45,19 +45,45 @@ test "diff pane reverts one hunk in the working file" {
         let .Some(after) = t.doc().diff else { assert false; return }
         assert !after.has_changes() && after.hunks.len() == 0
         t.tell(.DiffHot(true))
-        assert t.app.pointer == .ResizeEW
+        let .Some(hot) = t.doc().diff else { assert false; return }
+        assert hot.hot
         t.tell(.DiffHot(false))
-        assert t.app.pointer == .Default
+        let .Some(cool) = t.doc().diff else { assert false; return }
+        assert !cool.hot
         t.tell(.SideHot(true))
-        assert t.app.pointer == .ResizeEW && t.app.side_hot
+        assert t.app.side_hot
         t.tell(.SideHot(false))
         t.tell(.TermHot(true))
-        assert t.app.pointer == .ResizeNS && t.app.term_hot
+        assert t.app.term_hot
         t.tell(.Close(t.app.docs.len() - 1))
     }
 }
 
-test "borders and diff divider show drag hover" {
+/// The fill the scene paints for the node `id`, or `.None` when that node is not in the scene.
+priv fn painted_bg(t: Stage, id: ui.Id) -> Option<ui.Color> {
+    let decl = t.scene.slab.v.decl
+    let .Some(node) = decl.find(id) else { return .None }
+    decl.styles[decl.style[node.to_u64()].to_u64()].bg
+}
+
+/// The accent line of side-by-side divider `row`.
+priv fn diff_handle(row: u64) -> ui.Id {
+    code_id().child("pane").child("body").child("rows").index(row).child("div").child("line").child("r")
+}
+
+/// The accent line of the sidebar edge.
+priv fn side_handle() -> ui.Id { ui.key("root").child("grip").child("edge").child("line").child("r") }
+
+/// The accent line on the top edge of the terminal dock.
+priv fn term_handle() -> ui.Id { ui.key("root").child("body").child("main").child("dock").child("edge").child("line") }
+
+/// The x of the rendered divider on row `row`, from the scene.
+priv fn Stage.handle_x(t: Stage, row: u64) -> f32 {
+    let .Some(box) = t.scene.rect_of(diff_handle(row)) else { assert false; return 0.0 }
+    box.x + box.w / 2.0
+}
+
+test "the side-by-side divider turns accent with a resize cursor on hover, follows rows, and drags the split" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
         let diff = vena.Diff.of(vena.DiffSpec {
@@ -67,35 +93,155 @@ test "borders and diff divider show drag hover" {
         t.app.docs.push(Doc { diff: .Some(move diff), name: "long.txt (Changes)" })
         t.app.show(t.app.docs.len() - 1)
         t.paint()
-        t.event(.Move { x: 260.0, y: 200.0 })
-        assert t.app.side_hot && t.app.pointer == .ResizeEW
-        t.event(.Move { x: 500.0, y: 200.0 })
-        assert !t.app.side_hot && t.app.pointer == .Default
         let p = t.app.pane()
-        let .Some(before_diff) = t.doc().diff else { assert false; return }
-        let row_w = p.w - 14.0 - diff_gutter(before_diff)
+        let .Some(before) = t.doc().diff else { assert false; return }
+        assert before.count(.SideBySide) >= 2
+        let row_w = p.w - 14.0 - diff_gutter(before)
         let left = std.num.clamp(row_w * 0.5, 40.0, std.num.max(row_w - 47.0, 40.0))
         let x = 260.0 + left + 3.5
-        let y = BAR_H + vena.DIFF_HEAD_H + 10.0
-        t.event(.Move { x, y })
-        let .Some(hot) = t.doc().diff else { assert false; return }
-        assert hot.hot && t.app.pointer == .ResizeEW
-        let before = hot.split
-        t.event(.Down { x, y })
-        t.event(.Move { x: x + t.app.pane().w * 0.2, y })
-        t.event(.Up { x: x + t.app.pane().w * 0.2, y })
-        let .Some(gripped) = t.doc().diff else { assert false; return }
-        assert !gripped.grip && gripped.split > before
+        let y0 = BAR_H + vena.DIFF_HEAD_H + 0.5 * vena.LINE_H
+        let y1 = y0 + vena.LINE_H
+        let accent = t.app.look.accent
+        let edge = t.app.look.edge
+        assert painted_bg(t, diff_handle(0)) == .Some(edge)
+        t.event(.Move { x, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(accent) && t.scene.cursor() == .ResizeEW
+        assert painted_bg(t, diff_handle(1)) == .Some(accent)
+        t.event(.Move { x, y: y1 })
+        assert painted_bg(t, diff_handle(0)) == .Some(accent) && painted_bg(t, diff_handle(1)) == .Some(accent)
+        assert t.scene.cursor() == .ResizeEW
         t.event(.Move { x: 500.0, y: 200.0 })
-        let .Some(cool) = t.doc().diff else { assert false; return }
-        assert !cool.hot && t.app.pointer == .Default
+        assert painted_bg(t, diff_handle(0)) == .Some(edge) && painted_bg(t, diff_handle(1)) == .Some(edge) && t.scene.cursor() == .Default
+        t.event(.Move { x, y: y0 })
+        t.event(.Down { x, y: y0 })
+        t.event(.Move { x: x + 40.0, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(accent) && t.scene.cursor() == .ResizeEW
+        t.event(.Up { x: x + 40.0, y: y0 })
+        let .Some(dragged) = t.doc().diff else { assert false; return }
+        assert !dragged.grip && dragged.split > before.split
+        assert painted_bg(t, diff_handle(0)) == .Some(accent) && t.scene.cursor() == .ResizeEW
+        t.event(.Move { x: 500.0, y: 200.0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(edge) && t.scene.cursor() == .Default
+        let hx = t.handle_x(0)
+        t.event(.Move { x: hx, y: y0 })
+        t.event(.Down { x: hx, y: y0 })
+        t.event(.Move { x: hx + 40.0, y: y0 })
+        t.event(.Up { x: hx + 400.0, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(edge) && painted_bg(t, diff_handle(1)) == .Some(edge)
+        t.event(.Move { x: hx + 400.0, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(edge) && t.scene.cursor() == .Default
+        let gx = t.handle_x(0)
+        t.event(.Move { x: gx, y: y0 })
+        t.event(.Down { x: gx, y: y0 })
+        t.event(.Move { x: gx + 40.0, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(accent)
+        t.event(.Cancel)
+        let .Some(cancelled) = t.doc().diff else { assert false; return }
+        assert !cancelled.grip && !cancelled.hot && painted_bg(t, diff_handle(0)) == .Some(edge)
+        t.tell(.Close(t.app.docs.len() - 1))
+    }
+}
+
+test "the side-by-side divider resize cursor clears when released in blank space below the rows" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let diff = vena.Diff.of(vena.DiffSpec {
+            key: "k", title: "long.txt", old_text: "one\ntwo\n", new_text: "one\nTWO\n",
+            old_label: "Index", new_label: "Working Tree", kind: .Working, root: "/work", path: "plan.txt",
+        })
+        t.app.docs.push(Doc { diff: .Some(move diff), name: "long.txt (Changes)" })
+        t.app.show(t.app.docs.len() - 1)
+        t.paint()
+        let p = t.app.pane()
+        let .Some(before) = t.doc().diff else { assert false; return }
+        let blank = BAR_H + vena.DIFF_HEAD_H + (before.count(.SideBySide).to_f32() + 0.5) * vena.LINE_H
+        let accent = t.app.look.accent
+        let edge = t.app.look.edge
+        let hx = t.handle_x(0)
+        let y0 = BAR_H + vena.DIFF_HEAD_H + 0.5 * vena.LINE_H
+        t.event(.Move { x: hx, y: y0 })
+        t.event(.Down { x: hx, y: y0 })
+        t.event(.Move { x: hx + 40.0, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(accent)
+        t.event(.Up { x: hx + 40.0, y: blank })
+        assert painted_bg(t, diff_handle(0)) == .Some(edge) && painted_bg(t, diff_handle(1)) == .Some(edge)
+        assert blank < BAR_H + p.h && t.scene.cursor() == .Default
+        t.tell(.Close(t.app.docs.len() - 1))
+    }
+}
+
+test "the side-by-side divider shows no accent or resize cursor in blank space below a short diff" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let diff = vena.Diff.of(vena.DiffSpec {
+            key: "k", title: "long.txt", old_text: "one\ntwo\n", new_text: "one\nTWO\n",
+            old_label: "Index", new_label: "Working Tree", kind: .Working, root: "/work", path: "plan.txt",
+        })
+        t.app.docs.push(Doc { diff: .Some(move diff), name: "long.txt (Changes)" })
+        t.app.show(t.app.docs.len() - 1)
+        t.paint()
+        let .Some(before) = t.doc().diff else { assert false; return }
+        let accent = t.app.look.accent
+        let edge = t.app.look.edge
+        let hx = t.handle_x(0)
+        let y0 = BAR_H + vena.DIFF_HEAD_H + 0.5 * vena.LINE_H
+        let blank = BAR_H + vena.DIFF_HEAD_H + (before.count(.SideBySide).to_f32() + 0.5) * vena.LINE_H
+        t.event(.Move { x: hx, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(accent) && t.scene.cursor() == .ResizeEW
+        t.event(.Move { x: hx, y: blank })
+        assert painted_bg(t, diff_handle(0)) == .Some(edge) && painted_bg(t, diff_handle(1)) == .Some(edge)
+        assert t.scene.cursor() == .Default
+        t.event(.Move { x: hx, y: y0 })
+        assert painted_bg(t, diff_handle(0)) == .Some(accent)
+        t.event(.Move { x: 500.0, y: 200.0 })
+        t.tell(.Close(t.app.docs.len() - 1))
+    }
+}
+
+test "the sidebar edge turns accent with a resize cursor on hover, and drags the width" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        let accent = t.app.look.accent
+        let edge = t.app.look.edge
+        assert painted_bg(t, side_handle()) == .Some(edge)
+        t.event(.Move { x: 260.0, y: 200.0 })
+        assert t.app.side_hot && painted_bg(t, side_handle()) == .Some(accent) && t.scene.cursor() == .ResizeEW
+        t.event(.Move { x: 500.0, y: 200.0 })
+        assert !t.app.side_hot && painted_bg(t, side_handle()) == .Some(edge) && t.scene.cursor() == .Default
+        t.event(.Move { x: 260.0, y: 200.0 })
+        let w0 = t.app.side_w
+        t.event(.Down { x: 260.0, y: 200.0 })
+        t.event(.Move { x: 320.0, y: 200.0 })
+        assert painted_bg(t, side_handle()) == .Some(accent) && t.scene.cursor() == .ResizeEW
+        t.event(.Up { x: 320.0, y: 200.0 })
+        assert t.app.side_w > w0
+        t.event(.Move { x: 500.0, y: 200.0 })
+        assert painted_bg(t, side_handle()) == .Some(edge) && t.scene.cursor() == .Default
+    }
+}
+
+test "the terminal's top edge turns accent with a resize cursor on hover, and drags the height" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
         t.app.term_on = true
         t.paint()
-        t.event(.Move { x: 500.0, y: BAR_H + t.app.pane().h + 2.0 })
-        assert t.app.term_hot && t.app.pointer == .ResizeNS
+        let accent = t.app.look.accent
+        let edge = t.app.look.edge
+        let y = BAR_H + t.app.pane().h + 2.0
+        assert painted_bg(t, term_handle()) == .Some(edge)
+        t.event(.Move { x: 500.0, y })
+        assert t.app.term_hot && painted_bg(t, term_handle()) == .Some(accent) && t.scene.cursor() == .ResizeNS
         t.event(.Move { x: 500.0, y: 200.0 })
-        assert !t.app.term_hot && t.app.pointer == .Default
-        t.tell(.Close(t.app.docs.len() - 1))
+        assert !t.app.term_hot && painted_bg(t, term_handle()) == .Some(edge) && t.scene.cursor() == .Default
+        t.event(.Move { x: 500.0, y })
+        let h0 = t.app.term_h
+        t.event(.Down { x: 500.0, y })
+        t.event(.Move { x: 500.0, y: y - 60.0 })
+        assert painted_bg(t, term_handle()) == .Some(accent) && t.scene.cursor() == .ResizeNS
+        t.event(.Up { x: 500.0, y: y - 60.0 })
+        assert t.app.term_h > h0
+        t.event(.Move { x: 500.0, y: 200.0 })
+        assert painted_bg(t, term_handle()) == .Some(edge) && t.scene.cursor() == .Default
     }
 }
 

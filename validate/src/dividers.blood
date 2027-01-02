@@ -1,0 +1,10 @@
+/// The divider checks. The real pixels and the system cursor can't be read reliably from outside the process, so
+/// these run the scene tests, which read the cursor and the painted divider colour from the same scene the app draws.
+namespace vena_validate
+
+/// Runs the scene tests of the sidebar, terminal and side-by-side diff dividers. `blood test` exits 2 when nothing
+/// matches, so a renamed or removed test fails the check instead of passing it.
+fn divider_checks(mut r: Report, root: str) needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Scene tests for the sidebar, terminal and diff dividers: cursor and accent on hover, leave, drag.")
+    let _ = r.runs("dividers: hover cursor, accent paint, leave and drag", ["/usr/bin/env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "src/view/panes/diff_tests.blood", "-k", "resize cursor"], root)
+}

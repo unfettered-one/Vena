@@ -18,6 +18,7 @@ extern service MacKeys {
 const CMD: u64 = 0x100000
 
 const KEY_F: u16 = 3
+const KEY_E: u16 = 14
 const KEY_Z: u16 = 6
 const KEY_W: u16 = 13
 const KEY_Q: u16 = 12

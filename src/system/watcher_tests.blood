@@ -1,7 +1,7 @@
 namespace vena
 
 /// Simulates a lost watch through the production retire path, so the retry schedule can be driven.
-priv fn watcher_fail(mut w: Watcher, now: u64) needs { std.sys.Fs } {
+priv fn watcher_fail(mut w: Watcher, now: u64) needs { std.os.Libc, std.sys.Fs } {
     if std.mem.replace(mut w.handle, .None) is .Some(old) { watcher_retire(mut w, move old, now) }
 }
 

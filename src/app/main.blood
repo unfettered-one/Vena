@@ -279,7 +279,6 @@ fn run_window(saves: view SaveWorker, home: str, first: Option<str>, prefs_file:
         }
         if s.auto_poll(saves, mut auto) { r.invalidate(ui.app.MAIN) }
         follow_mac(mut s, mut r, saves, mut auto)
-        let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(s.pointer) })
         if std.mem.replace(mut s.copied, .None) is .Some(text) { let _ = ui.engine.host_clipboard_write(host, text) }
         if s.pasting { s.paste(ui.engine.host_clipboard_read(host) ?? ""); r.invalidate(ui.app.MAIN) }
 

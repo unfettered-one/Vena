@@ -56,7 +56,7 @@ priv fn watcher_lost_roots(h: watch.Watch, roots: u64) -> bool {
 
 /// Opens a watch on `root_real` and `git_real`. A git dir inside `root_real` is already covered by
 /// the root watch, so it is attached only when it lives elsewhere. Any failed attach closes the handle.
-priv fn watcher_open(root_real: str, git_real: str) -> watch.Watch needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn watcher_open(root_real: str, git_real: str) -> watch.Watch needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let handle: watch.Watch = watch.Watch.open(move watch.Config.new())?
     let root_id: Option<u32> = watch.Watch.attach(mut handle, root_real)
     if root_id.is_none() {
@@ -75,7 +75,7 @@ priv fn watcher_open(root_real: str, git_real: str) -> watch.Watch needs { std.s
 
 /// Starts watching `root` and `git_dir`. The watcher starts dirty, so the first `changed` call
 /// reports the state the caller loaded.
-pub fn Watcher.start(root: str, git_dir: str) -> Watcher needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Watcher.start(root: str, git_dir: str) -> Watcher needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let root_real: str = std.sys.Fs.resolve(root)?
     let git_real: str = std.sys.Fs.resolve(git_dir) catch {
         e => if e.kind is .NotFound | .NotDir { git_dir.clone() } else { fail e }
@@ -130,7 +130,7 @@ priv fn watcher_recover(mut w: Watcher, now: u64) -> bool needs { std.os.Libc, s
 }
 
 /// Closes a lost watch handle and schedules the reopen. Used by every path that loses a watch.
-priv fn watcher_retire(mut w: Watcher, move h: watch.Watch, now: u64) needs { std.sys.Fs } {
+priv fn watcher_retire(mut w: Watcher, move h: watch.Watch, now: u64) needs { std.os.Libc, std.sys.Fs } {
     watch.Watch.close(move h)
     w.dirty = true
     w.retry_at = now.saturating_add(WATCHER_RETRY_NS)
@@ -144,7 +144,7 @@ pub fn Watcher.changed(mut w: Watcher) -> bool {
 }
 
 /// Closes the watch handles. Close errors are not reported because there is nothing to recover.
-pub fn Watcher.drop(move w: Watcher) needs { std.sys.Fs } {
+pub fn Watcher.drop(move w: Watcher) needs { std.os.Libc, std.sys.Fs } {
     let Watcher { handle, root: _, git_dir: _, dirty: _, retry_at: _, roots: _ } = move w
     if move handle is .Some(h) { watch.Watch.close(move h) }
 }
