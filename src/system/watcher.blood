@@ -1,0 +1,150 @@
+namespace vena
+
+/// Watches a worktree and its git dir. `changed` reports whether the repo state the editor shows
+/// may have moved: any edit under the worktree, or one of git's top-level state files in the git dir.
+/// A `None` handle means the watch was lost and is reopened after `WATCHER_RETRY_NS`.
+/// `roots` is the live root count right after a healthy attach on macOS and Windows, where a retired
+/// root shows up as a drop in `Watch.count`. It stays 0 elsewhere, which disables that check.
+pub linear struct Watcher {
+    priv handle: Option<watch.Watch>,
+    priv root: str,
+    priv git_dir: str,
+    priv dirty: bool,
+    priv retry_at: u64,
+    priv roots: u64,
+}
+
+/// How long a lost watch waits before it is reopened.
+priv const WATCHER_RETRY_NS: u64 = 1_000_000_000u64
+
+/// Whether a git state name matches `name`. Windows names fold ASCII case.
+priv fn watcher_git_name(flavor: std.path.PathFlavor, top: str, name: str) -> bool {
+    if flavor == .Windows { return std.text.eq_ignore_ascii_case(top, name) }
+    top == name
+}
+
+/// Git state that changes the status or history the editor shows. Everything else in the git dir
+/// (objects, lock files, hooks, config churn) is ignored.
+priv fn watcher_git_state_in(flavor: std.path.PathFlavor, rel: str) -> bool {
+    let i: u64 = 0
+    while i < rel.len() && !std.path.is_sep_in(flavor, rel.byte(i)) { i += 1 }
+    let top: str = rel[0..i]
+    watcher_git_name(flavor, top, "index") || watcher_git_name(flavor, top, "HEAD")
+        || watcher_git_name(flavor, top, "FETCH_HEAD") || watcher_git_name(flavor, top, "packed-refs")
+        || watcher_git_name(flavor, top, "refs")
+}
+
+priv fn watcher_qualifies_in(flavor: std.path.PathFlavor, path: str, root: str, git_dir: str) -> bool {
+    if std.path.is_under_in(flavor, path, git_dir) {
+        let at: u64 = git_dir.len()
+        while at < path.len() && std.path.is_sep_in(flavor, path.byte(at)) { at += 1 }
+        return watcher_git_state_in(flavor, path[at..path.len()])
+    }
+    std.path.is_under_in(flavor, path, root)
+}
+
+/// Live root count of a healthy handle on macOS and Windows, 0 elsewhere.
+priv fn watcher_roots_of(h: watch.Watch) -> u64 {
+    if std.os.target() is .MacOs | .Windows { return watch.Watch.count(h) }
+    0u64
+}
+
+/// Whether the backend retired a root since the healthy attach (macOS and Windows only).
+priv fn watcher_lost_roots(h: watch.Watch, roots: u64) -> bool {
+    roots > 0u64 && watch.Watch.count(h) < roots
+}
+
+/// Opens a watch on `root_real` and `git_real`. A git dir inside `root_real` is already covered by
+/// the root watch, so it is attached only when it lives elsewhere. Any failed attach closes the handle.
+priv fn watcher_open(root_real: str, git_real: str) -> watch.Watch needs { std.sys.Fs } fails { std.sys.IoError } {
+    let handle: watch.Watch = watch.Watch.open(move watch.Config.new())?
+    let root_id: Option<u32> = watch.Watch.attach(mut handle, root_real)
+    if root_id.is_none() {
+        watch.Watch.close(move handle)
+        fail std.sys.io_of(std.os.ENOENT, root_real)
+    }
+    if !std.path.is_under_in(std.path.host_flavor(), git_real, root_real) {
+        let git_id: Option<u32> = watch.Watch.attach(mut handle, git_real)
+        if git_id.is_none() {
+            watch.Watch.close(move handle)
+            fail std.sys.io_of(std.os.ENOENT, git_real)
+        }
+    }
+    handle
+}
+
+/// Starts watching `root` and `git_dir`. The watcher starts dirty, so the first `changed` call
+/// reports the state the caller loaded.
+pub fn Watcher.start(root: str, git_dir: str) -> Watcher needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root_real: str = std.sys.Fs.resolve(root)?
+    let git_real: str = std.sys.Fs.resolve(git_dir) catch {
+        e => if e.kind is .NotFound | .NotDir { git_dir.clone() } else { fail e }
+    }
+    let handle: watch.Watch = watcher_open(root_real, git_real)?
+    let roots: u64 = watcher_roots_of(handle)
+    Watcher { handle: .Some(move handle), root: root_real, git_dir: git_real, dirty: true, retry_at: 0, roots }
+}
+
+/// Drains queued file events without blocking and returns whether a qualifying change is pending.
+/// A lost watch reports one change and is reopened after `WATCHER_RETRY_NS`, so the caller reloads
+/// once instead of missing edits silently.
+pub fn Watcher.pump(mut w: Watcher) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    watcher_pump_at(mut w, std.sys.Clock.now())
+}
+
+/// `Watcher.pump` with the time passed in, so tests can drive the retry schedule.
+priv fn watcher_pump_at(mut w: Watcher, now: u64) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let .Some(h) = std.mem.replace(mut w.handle, .None) else { return watcher_recover(mut w, now) }
+    let out: Vec<watch.Event> = Vec.with_capacity(0u64)
+    let drained: Result<u64, std.sys.IoError> = try watch.Watch.next_batch(mut h, mut out, 0u64)
+    if drained.is_err() {
+        watcher_retire(mut w, move h, now)
+        return true
+    }
+    for e in out {
+        if !w.dirty && watcher_qualifies_in(std.path.host_flavor(), e.path, w.root, w.git_dir) { w.dirty = true }
+    }
+    let over: Vec<watch.Overflow> = Vec.with_capacity(0u64)
+    if watch.Watch.take_overflow(mut h, mut over) > 0u64 { w.dirty = true }
+    if watcher_lost_roots(h, w.roots) {
+        watcher_retire(mut w, move h, now)
+        return true
+    }
+    if std.mem.replace(mut w.handle, .Some(move h)) is .Some(stale) { watch.Watch.close(move stale) }
+    w.dirty
+}
+
+/// Reopens a lost watch once its deadline passes. A failed reopen stays quiet and retries later.
+priv fn watcher_recover(mut w: Watcher, now: u64) -> bool needs { std.os.Libc, std.sys.Fs } {
+    if now < w.retry_at { return w.dirty }
+    let reopened: Result<watch.Watch, std.sys.IoError> = try watcher_open(w.root, w.git_dir)
+    if move reopened is .Ok(fresh) {
+        w.roots = watcher_roots_of(fresh)
+        if std.mem.replace(mut w.handle, .Some(move fresh)) is .Some(stale) { watch.Watch.close(move stale) }
+        w.dirty = true
+        w.retry_at = 0
+        return true
+    }
+    w.retry_at = now.saturating_add(WATCHER_RETRY_NS)
+    w.dirty
+}
+
+/// Closes a lost watch handle and schedules the reopen. Used by every path that loses a watch.
+priv fn watcher_retire(mut w: Watcher, move h: watch.Watch, now: u64) needs { std.sys.Fs } {
+    watch.Watch.close(move h)
+    w.dirty = true
+    w.retry_at = now.saturating_add(WATCHER_RETRY_NS)
+}
+
+/// Returns true once per qualifying change since the previous call, then resets.
+pub fn Watcher.changed(mut w: Watcher) -> bool {
+    let was: bool = w.dirty
+    w.dirty = false
+    was
+}
+
+/// Closes the watch handles. Close errors are not reported because there is nothing to recover.
+pub fn Watcher.drop(move w: Watcher) needs { std.sys.Fs } {
+    let Watcher { handle, root: _, git_dir: _, dirty: _, retry_at: _, roots: _ } = move w
+    if move handle is .Some(h) { watch.Watch.close(move h) }
+}

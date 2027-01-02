@@ -38,6 +38,10 @@ pub fn App.open_folder(mut s: App, folder: str) needs { std.sys.Fs } {
     s.git_generation += 1
     s.git_checked = false
     s.git_head_stamp = .None
+    s.git_watch_stamp = .None
+    s.git_polled = 0
+    s.tree_polled = 0
+    s.tree_old = false
     s.git_fetched_at = .None
     s.git_gutter = .None
     s.git_operation = .None
@@ -243,9 +247,9 @@ pub fn App.chosen(mut s: App, ask: vena.Ask, path: Option<str>, mut cmds: ui.Cmd
 /// Looks at what other programs did to the open files.
 fn App.beat(mut s: App) needs { std.sys.Fs } {
     if s.note_left > 0 { s.note_left -= 1; if s.note_left == 0 { s.note = "" } }
-    if !s.git_root.is_empty() {
-        let head = vena.git_head_stamp(s.git_root)
-        if s.git_head_stamp != head { s.git_old = true }
+    if !s.git_root.is_empty() && s.now >= s.git_polled.saturating_add(5_000_000_000) {
+        s.git_polled = s.now
+        if s.git_watch_stamp != vena.git_watch_stamp(s.git_root) { s.git_old = true }
     }
     for i in 0..s.docs.len() {
         let .Some(known) = s.docs[i].stamp else { continue }
@@ -269,8 +273,12 @@ fn App.beat(mut s: App) needs { std.sys.Fs } {
         s.docs[i].stamp = .Some(f.stamp)
         s.docs[i].changed = false
     }
-    if !s.folder.is_empty() && s.tree.refresh() {
-        s.git_old = true
-        if s.index.done { s.index = vena.Index.of(s.folder) }
+    if !s.folder.is_empty() && (s.tree_old || s.now >= s.tree_polled.saturating_add(5_000_000_000)) {
+        s.tree_old = false
+        s.tree_polled = s.now
+        if s.tree.refresh() {
+            s.git_old = true
+            if s.index.done { s.index = vena.Index.of(s.folder) }
+        }
     }
 }

@@ -46,11 +46,13 @@ fn has_child(pid: u64, text: str) -> bool needs { std.sys.Process, std.sys.Clock
     false
 }
 
-struct Spot { app: str, home: str, folder: str, file: str }
+struct Spot { app: str, home: str, folder: str, file: str, env: Vec<str> = [] }
 
 fn Spot.start(p: Spot, args: Vec<str>, settle_ms: i64 = 3000) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     // `env` turns into the app, so this child is the app itself.
-    let words: Vec<str> = ["/usr/bin/env", "VENA_HOME=${p.home}", p.app.clone()]
+    let words: Vec<str> = ["/usr/bin/env", "VENA_HOME=${p.home}"]
+    for e in p.env { words.push(e.clone()) }
+    words.push(p.app.clone())
     for a in args { words.push(a.clone()) }
     let child = std.sys.spawn_io(std.sys.argv_command(words), std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false

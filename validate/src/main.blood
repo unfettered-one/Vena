@@ -1,5 +1,6 @@
 /// Runs every check and says which ones fail. `--code` leaves out the ones that open the app.
 /// `--limits` measures the existing macOS app bundle without rebuilding it.
+/// `--watcher` runs only the git watcher check on the existing macOS app bundle.
 namespace vena_validate
 
 struct Report { passed: u64 = 0, failed: Vec<str> = [] }
@@ -60,11 +61,16 @@ pub fn main() -> u8 {
             if std.os.target() is .MacOs {
                 provide { MacKeys, MacWindows } { limit_checks(mut r, app) }
             } else { r.add("app limits require macOS", false) }
+        } else if mode == .Some("--watcher") {
+            if std.os.target() is .MacOs {
+                watcher_checks(mut r, app)
+            } else { r.add("the git watcher check requires macOS", false) }
         } else {
             let bundled = build_app(mut r, root)
             if bundled && mode != .Some("--code") {
                 provide { MacKeys, MacWindows } {
                     app_checks(mut r, app)
+                    watcher_checks(mut r, app)
                     limit_checks(mut r, app)
                 }
             } else { std.sys.Stdio.eprintln("----  the running app wasn't checked") }

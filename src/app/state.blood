@@ -249,6 +249,10 @@ pub struct App {
     git_generation: u64 = 0
     git_checked: bool = false
     git_head_stamp: Option<vena.GitHeadStamp> = .None
+    git_watch_stamp: Option<vena.GitWatchStamp> = .None
+    git_polled: u64 = 0
+    tree_polled: u64 = 0
+    tree_old: bool = false
     git_fetched_at: Option<u64> = .None
     git_gutter_epoch: u64 = 0
     git_gutter: Option<GutterPage> = .None

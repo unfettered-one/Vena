@@ -5,6 +5,7 @@ namespace vena.app
 priv const REST_MS: u64 = 1000
 /// A dialog of another program, and a shell on Windows, can't wake the window. It looks at them this often.
 priv const LOOK_MS: u64 = 15
+priv const WATCH_START_RETRY_NS: u64 = 10_000_000_000
 
 priv linear struct RunningGit { req: GitRequest, job: vena.GitJob }
 priv linear struct RunningBlame { key: BlameKey, ask: vena.GitBlameAsk }
@@ -214,6 +215,7 @@ pub fn main() -> u8 {
         let git: Option<vena.GitAsk> = .None
         defer if move git is .Some(g) { vena.GitAsk.drop(move g) }
         let git_at: u64 = 0
+        let git_asked_stamp: Option<vena.GitWatchStamp> = .None
         let write: Option<RunningGit> = .None
         defer if move write is .Some(run) { let RunningGit { job, .. } = move run; vena.GitJob.drop(move job) }
         let blame: Option<RunningBlame> = .None
@@ -229,6 +231,11 @@ pub fn main() -> u8 {
         defer if move choices is .Some(run) { drop_choice(move run) }
         let gutter: Option<RunningGutter> = .None
         defer if move gutter is .Some(run) { drop_gutter(move run) }
+        let watcher: Option<vena.Watcher> = .None
+        defer if move watcher is .Some(w) { vena.Watcher.drop(move w) }
+        let watched_root: str = ""
+        let watched_gen: u64 = 0
+        let watch_retry_at: u64 = 0
         let asked: vena.Ask = .Folder
         let running = true
         let started = false
@@ -239,7 +246,7 @@ pub fn main() -> u8 {
             let host = r.window_handle(ui.app.MAIN)
             let busy = !s.index.done || (!s.seek.is_empty() && !s.search.done)
             let looks = picker.is_some() || git.is_some() || write.is_some() || blame.is_some() || blame_at != 0 || details.is_some() || history.is_some() || choices.is_some() || gutter.is_some() || (!s.terms.is_empty() && std.os.target() is .Windows)
-            r.set_idle_wait_ms(if busy { 0 } else if looks { LOOK_MS } else { servers.rest_ms(s.now, REST_MS) })
+            r.set_idle_wait_ms(if busy { 0 } else if looks { LOOK_MS } else if watcher.is_some() { 100 } else { servers.rest_ms(s.now, REST_MS) })
             let fds = shells.fds()
             let title = if s.at < s.docs.len() { "${s.docs[s.at].name} - Vena" } else { "Vena" }
             running = r.next(
@@ -317,6 +324,31 @@ pub fn main() -> u8 {
                 if std.mem.replace(mut write, move next) is .Some(extra) { let RunningGit { job, .. } = move extra; vena.GitJob.drop(move job) }
                 r.invalidate(ui.app.MAIN)
             }
+            if watched_gen != s.git_generation {
+                if std.mem.replace(mut watcher, .None) is .Some(old) { vena.Watcher.drop(move old) }
+                watched_gen = s.git_generation
+                watched_root = ""
+                watch_retry_at = 0
+            }
+            if !s.git_root.is_empty() && watched_root != s.git_root {
+                if std.mem.replace(mut watcher, .None) is .Some(old) { vena.Watcher.drop(move old) }
+                watched_root = s.git_root.clone()
+                watch_retry_at = 0
+            }
+            if watcher.is_none() && !watched_root.is_empty() && s.now >= watch_retry_at {
+                watch_retry_at = s.now.saturating_add(WATCH_START_RETRY_NS)
+                if vena.git_dir_of(watched_root) is .Some(gd) {
+                    let made: Option<vena.Watcher> = try vena.Watcher.start(watched_root, gd)
+                    if move made is .Some(open) {
+                        if std.mem.replace(mut watcher, .Some(move open)) is .Some(old) { vena.Watcher.drop(move old) }
+                    }
+                }
+            }
+            if std.mem.replace(mut watcher, .None) is .Some(w) {
+                let _ = w.pump()
+                if w.changed() { s.git_old = true; s.tree_old = true; r.invalidate(ui.app.MAIN) }
+                if std.mem.replace(mut watcher, .Some(move w)) is .Some(old) { vena.Watcher.drop(move old) }
+            }
             if std.mem.replace(mut git, .None) is .Some(g) {
                 let open = move g
                 if git_at != s.git_generation || s.git_running is .Some(_) {
@@ -327,6 +359,7 @@ pub fn main() -> u8 {
                     s.git_checked = true
                     s.git_operation = if s.git_root.is_empty() { .None } else { vena.git_operation(s.git_root) }
                     s.git_head_stamp = if s.git_root.is_empty() { .None } else { vena.git_head_stamp(s.git_root) }
+                    s.git_watch_stamp = std.mem.replace(mut git_asked_stamp, .None)
                     r.invalidate(ui.app.MAIN)
                 } else if std.mem.replace(mut git, .Some(move open)) is .Some(old) { vena.GitAsk.drop(move old) }
             } else if s.git_running is .None && !s.folder.is_empty() && (s.git_old || (typed && s.now > looked + 2_000_000_000)) {
@@ -334,6 +367,7 @@ pub fn main() -> u8 {
                 typed = false
                 looked = s.now
                 git_at = s.git_generation
+                git_asked_stamp = if s.git_root.is_empty() { .None } else { vena.git_watch_stamp(s.git_root) }
                 let made: Option<vena.GitAsk> = try vena.GitAsk.start(s.folder)
                 if move made is .Some(g) { if std.mem.replace(mut git, .Some(move g)) is .Some(old) { vena.GitAsk.drop(move old) } }
             }

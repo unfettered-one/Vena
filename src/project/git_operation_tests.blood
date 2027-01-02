@@ -75,3 +75,51 @@ test "a worktree sees the loose branch in its common Git directory" {
         assert git_head_stamp("/work") != tip
     }
 }
+
+test "the watch stamp moves when the index, FETCH_HEAD or packed refs appear or change" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/.git")?
+        std.sys.write_text("/w/.git/HEAD", "ref: refs/heads/main\n")?
+        let fresh = git_watch_stamp("/w")
+        assert fresh.is_some()
+        std.sys.write_text("/w/.git/index", "x")?
+        let indexed = git_watch_stamp("/w")
+        assert indexed.is_some() && indexed != fresh
+        std.sys.write_text("/w/.git/index", "xy")?
+        assert git_watch_stamp("/w") != indexed
+        let before_fetch = git_watch_stamp("/w")
+        std.sys.write_text("/w/.git/FETCH_HEAD", "abc\n")?
+        let fetched = git_watch_stamp("/w")
+        assert fetched != before_fetch
+        std.sys.write_text("/w/.git/packed-refs", "# pack-refs\n")?
+        assert git_watch_stamp("/w") != fetched
+    }
+}
+
+test "a missing or unresolvable git directory reads as none" {
+    provide { std.sys.MemFs } {
+        assert git_watch_stamp("/nowhere").is_none()
+        std.sys.Fs.make_dir_all("/d/.git")?
+        assert git_watch_stamp("/d").is_none()
+        std.sys.Fs.make_dir_all("/e")?
+        std.sys.write_text("/e/.git", "gitdir: /nowhere\n")?
+        assert git_watch_stamp("/e").is_none()
+    }
+}
+
+test "a worktree's watch stamp reads its index from the worktree git directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/main/.git/worktrees/w")?
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.write_text("/work/.git", "gitdir: /main/.git/worktrees/w\n")?
+        std.sys.write_text("/main/.git/worktrees/w/commondir", "../..\n")?
+        std.sys.write_text("/main/.git/worktrees/w/HEAD", "ref: refs/heads/main\n")?
+        let before = git_watch_stamp("/work")
+        assert before.is_some()
+        std.sys.write_text("/main/.git/worktrees/w/index", "x")?
+        let after = git_watch_stamp("/work")
+        assert after != before
+        std.sys.write_text("/main/.git/index", "main\n")?
+        assert git_watch_stamp("/work") == after
+    }
+}

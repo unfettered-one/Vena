@@ -1,0 +1,150 @@
+/// Checks the Git status records Vena receives after an external edit and staging operation.
+namespace vena_validate
+
+const WATCHER_WAIT_MS: u64 = 10_000
+const WATCHER_QUIET_MS: i64 = 1000
+
+/// Stands in for git during `git status`. It runs the real git with the same arguments, gives Vena the same
+/// bytes and exit status, and appends to the log a `status` line followed by the porcelain records, one per line.
+const GIT_STATUS_WRAPPER: str = r#"#!/bin/sh
+case "$*" in
+  *" status "*)
+    "$VENA_REAL_GIT" "$@" > "$VENA_GIT_LOG.$$.out"
+    rc=$?
+    { echo status; tr '\000' '\n' < "$VENA_GIT_LOG.$$.out"; echo end; } >> "$VENA_GIT_LOG"
+    cat "$VENA_GIT_LOG.$$.out"
+    rm -f "$VENA_GIT_LOG.$$.out"
+    exit $rc ;;
+esac
+exec "$VENA_REAL_GIT" "$@"
+"#
+
+/// The real git, so the wrapper can hand each call on to it.
+fn real_git() -> str needs { std.sys.Process } {
+    let .Ok(out) = run(["/usr/bin/which", "git"], ".") else { return "/usr/bin/git" }
+    let path = out.trim()
+    if path.is_empty() { "/usr/bin/git" } else { path.clone() }
+}
+
+/// Whether the latest complete status has a record that starts with `head` and names `path`.
+fn status_has(log: str, head: str, path: str) -> bool needs { std.sys.Fs } {
+    let found = false
+    let latest = false
+    let suffix = " $path"
+    for line in read(log).lines() {
+        if line == "status" { found = false }
+        if line.starts_with(head) && line.ends_with(suffix) { found = true }
+        if line == "end" { latest = found }
+    }
+    latest
+}
+
+/// Waits until the latest status has such a record, or until `ms` has passed.
+fn status_shows(log: str, head: str, path: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < ms * NS_PER_MS {
+        if status_has(log, head, path) { return true }
+        wait(100)
+    }
+    false
+}
+
+/// How many git status calls the wrapper has logged.
+fn status_count(log: str) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    for line in read(log).lines() { if line == "end" { count += 1 } }
+    count
+}
+
+/// Whether the latest status the wrapper logged had no records.
+fn status_empty(log: str) -> bool needs { std.sys.Fs } {
+    let empty = false
+    let latest = false
+    for line in read(log).lines() {
+        if line == "end" { latest = empty } else if !line.is_empty() { empty = line == "status" }
+    }
+    latest
+}
+
+/// Waits until the wrapper has logged a status after `before`, or until `ms` has passed.
+fn status_after(log: str, before: u64, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < ms * NS_PER_MS {
+        if status_count(log) > before { return true }
+        wait(100)
+    }
+    false
+}
+
+/// Waits until a status logged after `before` lacks the record, or until `ms` has passed.
+fn status_without(log: str, before: u64, head: str, path: str, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < ms * NS_PER_MS {
+        if status_count(log) > before && !status_has(log, head, path) { return true }
+        wait(100)
+    }
+    false
+}
+
+fn watcher_use(mut r: Report, app: str, at: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = "$at/watchproj"
+    let home = "$at/watch-home"
+    let bin = "$at/watch-bin"
+    let log = "$at/git-log.txt"
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.make_dir_all(bin)?
+    std.sys.write_text("$root/a.txt", "one\n")?
+    std.sys.write_text("$root/b.txt", "new\n")?
+    if !r.runs("watcher fixture: git init", ["git", "init", "--template=", "-b", "main"], root) { return }
+    if !r.runs("watcher fixture: git user", ["git", "config", "user.name", "Vena Validate"], root) { return }
+    if !r.runs("watcher fixture: git email", ["git", "config", "user.email", "vena@example.com"], root) { return }
+    if !r.runs("watcher fixture: git gpgsign", ["git", "config", "commit.gpgsign", "false"], root) { return }
+    if !r.runs("watcher fixture: git add a.txt", ["git", "add", "a.txt"], root) { return }
+    if !r.runs("watcher fixture: git commit", ["git", "commit", "-q", "-m", "initial"], root) { return }
+
+    std.sys.write_text("$bin/git", GIT_STATUS_WRAPPER)?
+    if !r.runs("watcher wrapper is executable", ["/bin/chmod", "+x", "$bin/git"], ".") { return }
+    let path = std.sys.Env.var("PATH") ?? ""
+    let real = real_git()
+    let p = Spot { app: app.clone(), home: home.clone(), folder: root.clone(), file: "$root/a.txt", env: ["PATH=${bin}:${path}", "VENA_GIT_LOG=${log}", "VENA_REAL_GIT=${real}"] }
+    let c = p.start([root.clone()], 0)?
+    defer std.sys.IoChild.abort(move c)
+    let pid = c.pid().to_u64()
+    r.add("the watcher app starts", alive(pid))
+    if !status_after(log, 1, WATCHER_WAIT_MS) {
+        r.add("the app reads status again after attaching the watcher", false)
+        return
+    }
+    wait(WATCHER_QUIET_MS)
+    r.add("Vena receives b.txt as untracked", status_shows(log, "? ", "b.txt", WATCHER_WAIT_MS))
+
+    std.sys.write_text("$root/a.txt", "two\n")?
+    r.add("Vena receives a.txt as modified after an external edit", status_shows(log, "1 .M ", "a.txt", WATCHER_WAIT_MS))
+
+    if !r.runs("git add b.txt outside the app", ["git", "add", "b.txt"], root) { return }
+    r.add("Vena receives b.txt as staged after external git add", status_shows(log, "1 A. ", "b.txt", WATCHER_WAIT_MS))
+
+    // The worktree goes away and comes back. Each step waits for a status marker, not a fixed delay.
+    let away = "$at/watchproj-away"
+    let gone_from = status_count(log)
+    if !r.runs("worktree moves away", ["/bin/mv", root.clone(), away.clone()], at) { return }
+    let missing = status_after(log, gone_from, WATCHER_WAIT_MS) && status_empty(log)
+    r.add("the app reads status with no records while the worktree is away", missing)
+    if !r.runs("worktree moves back", ["/bin/mv", away.clone(), root.clone()], at) { return }
+    r.add("Vena receives b.txt as staged again after the worktree returns", status_shows(log, "1 A. ", "b.txt", WATCHER_WAIT_MS))
+
+    wait(WATCHER_QUIET_MS)
+    let restored_from = status_count(log)
+    std.sys.write_text("$root/a.txt", "one\n")?
+    r.add("editing a.txt back to committed contents clears its modified record", status_without(log, restored_from, "1 .M ", "a.txt", WATCHER_WAIT_MS))
+}
+
+/// The watcher check on its own fixture. It presses no keys, so the app is stopped when the check ends.
+fn watcher_checks(mut r: Report, app: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("----  Vena opens for the watcher check. Leave its window alone.")
+    let dir = std.r#test.TempDir.with_prefix("vena-watcher") catch { std.sys.IoError { .. } => { r.add("temporary folder for the watcher", false); return } }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let at = dir.path().clone()
+    watcher_use(mut r, app, at) catch { std.sys.IoError { .. } => r.add("the watcher check starts", false) }
+}
