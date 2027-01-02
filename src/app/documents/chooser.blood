@@ -10,6 +10,31 @@ pub fn App.fill(mut s: App) {
     if s.mark >= n { s.mark = if n == 0 { 0 } else { n - 1 } }
 }
 
+/// Shuts the list, and gives the focus back to where it was when the list opened.
+pub fn App.close_list(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let back = s.back_target()
+    s.list = .None
+    s.list_back = .Some(back)
+    cmds.focus(back)
+}
+
+/// Where the focus goes back to: the control it was on when the list opened, if that control is still shown, else the editor, or the welcome control when no file is open.
+pub fn App.back_target(s: App) -> ui.Id {
+    if s.list_back is .Some(id) && s.shown(id) { return id }
+    if s.at < s.docs.len() { code_id() } else { s.welcome_focus() }
+}
+
+fn App.shown(s: App, id: ui.Id) -> bool {
+    if id == code_id() { return s.at < s.docs.len() }
+    if id == term_id() { return s.term_on && s.term_at < s.terms.len() }
+    if id == s.welcome_focus() { return s.docs.is_empty() }
+    if id == find_id() { return s.find.on }
+    if !s.side_on { return false }
+    if id == seek_id() { return s.side is .Search }
+    if id == sift_id() { return s.side is .Files }
+    id == rows_id()
+}
+
 pub fn App.choices(s: App) -> u64 {
     match s.list {
         .Some(.Files) => s.found.len()
@@ -35,14 +60,21 @@ fn App.jump(mut s: App, row: u64, col: u64) {
 
 fn App.take(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     let .Some(list) = s.list else { return }
+    let all: Vec<u64> = if list is .Commands { s.commands() } else { [] }
+    let empty = match list {
+        .Files => i >= s.found.len()
+        .Commands => i >= all.len()
+        _ => false
+    }
+    if empty { return }
+    let back = s.back_target()
     s.list = .None
-    cmds.focus(code_id())
+    let landed = if list is .Commands { back } else { code_id() }
+    s.list_back = .Some(landed)
+    cmds.focus(landed)
     match list {
-        .Files => if i < s.found.len() { let _ = s.open_path(vena.join(s.folder, s.found[i])) }
-        .Commands => {
-            let all = s.commands()
-            if i < all.len() { s.run(COMMANDS[all[i]].0, mut cmds) }
-        }
+        .Files => { let _ = s.open_path(vena.join(s.folder, s.found[i])) }
+        .Commands => s.run(COMMANDS[all[i]].0, mut cmds)
         .Remotes => if i < s.git_remotes.len() { s.git_publish_to(s.git_remotes[i].clone()) }
         .Line => {
             let parts = s.query.trim().split(":")

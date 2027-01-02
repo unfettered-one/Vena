@@ -176,12 +176,8 @@ priv fn follow_mac(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, saves: vi
         let _ = r.send(mut s, ui.app.MAIN, .Do(c), { mut s, move m, mut cmds => s.update(move m, mut cmds) })
         r.invalidate(ui.app.MAIN)
     }
-    let raw = vena.MacHost.look()
-    let look = Look.of(raw >> 24 == 1, raw & 0xffffff)
-    if look == s.look && s.dressed { return }
-    s.look = look
-    s.dressed = true
-    for t in mut s.terms { t.pane.set_custom_theme(look.terminal(), if look.dark { .Dark } else { .Light }) }
+    let look = Look.resolve(s.preferences.theme, vena.MacHost.look())
+    if !s.apply_look(look) { return }
     let _ = r.with_window(ui.app.MAIN, { mut w =>
         let _ = w.set_theme(look.kit())
         if vena.MAC { let _ = w.set_glass(ui.GlassKnobs { glass_opacity: 0.0, frost_opacity: 1.0, tint_alpha: 0.0, corner_radius: 0.0, tint_rgb: 0, style: .Regular, appearance: if look.dark { .Dark } else { .Light } }) }
@@ -189,11 +185,21 @@ priv fn follow_mac(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, saves: vi
     r.invalidate(ui.app.MAIN)
 }
 
+/// The control that has the keyboard focus, read from the window's scene. The runner keeps the window in a slot that is only lent out, so it is taken and put back.
+priv fn focus_now(mut r: ui.app.Runner<ui.app.Main, Msg>) -> ui.Id {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return ui.Id.none() }
+    let .Some(slot) = r.take_slot(ix) else { return ui.Id.none() }
+    let id = slot.session.scene.focused()
+    r.restore_slot(ix, move slot)
+    id
+}
+
 /// Runs the window until it quits. The background save worker lives for as long as this runs.
 fn run_window(saves: view SaveWorker, home: str, first: Option<str>, prefs_file: str) needs { std.sys.Host, std.os.Libc, pty.PtySys, ui.WindowHost, vena.MacHost, std.sys.Fs, std.sys.Process } {
     let s = App {}
     s.preferences_file = prefs_file.clone()
     s.preferences = vena.Preferences.load(s.preferences_file)
+    s.look = Look.resolve(s.preferences.theme, vena.MacHost.look())
     if first is .Some(arg) {
         let path = std.sys.Fs.resolve(arg) catch { std.sys.IoError { .. } => arg.clone() }
         let folder: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(path)
@@ -252,6 +258,7 @@ fn run_window(saves: view SaveWorker, home: str, first: Option<str>, prefs_file:
         r.set_idle_wait_ms(if busy { 0 } else if looks { LOOK_MS } else { std.num.min(quiet, s.auto_wait_ms(s.now, picker.is_some() || write.is_some()) ?? quiet) })
         let fds = shells.fds()
         let title = if s.at < s.docs.len() { "${s.docs[s.at].name} - Vena" } else { "Vena" }
+        if s.list.is_none() { s.list_back = .Some(focus_now(mut r)) }
         running = r.next(
             mut s,
             { _s, mut sh =>

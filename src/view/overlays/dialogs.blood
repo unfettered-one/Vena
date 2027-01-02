@@ -5,6 +5,11 @@ priv const PALETTE_W: f32 = 640.0
 priv const PALETTE_H: f32 = 46.0
 priv const PALETTE_ROW_H: f32 = 34.0
 priv const PALETTE_SHOWN: u64 = 10
+priv const PALETTE_RULE_H: f32 = 1.0
+priv const PALETTE_FOOT_H: f32 = 30.0
+priv const PALETTE_PAD: f32 = 6.0
+priv const PALETTE_GAP: f32 = 2.0
+priv const OVER_TOP: f32 = 70.0
 
 /// A box over the window.
 priv fn sheet(mut v: ui.View<Msg>, l: Look, w: f32) -> ui.Box {
@@ -16,7 +21,7 @@ priv fn sheet(mut v: ui.View<Msg>, l: Look, w: f32) -> ui.Box {
 }
 
 priv fn over(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.35)), pad: ui.Insets { left: 0.0, top: 70.0, right: 0.0, bottom: 0.0 } })
+    v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.35)), pad: ui.Insets { left: 0.0, top: OVER_TOP, right: 0.0, bottom: 0.0 } })
 }
 
 /// The symbol beside a command's name in the palette.
@@ -150,6 +155,12 @@ priv fn palette_state(mut v: ui.View<Msg>, l: Look, on: bool, picked: bool) {
     v.text_box("state", if on { "On" } else { "Off" }, .Hug, .Fixed(15.0), look)
 }
 
+priv fn palette_shown(vh: f32) -> u64 {
+    let room = vh - OVER_TOP - PALETTE_H - 2.0 * PALETTE_RULE_H - PALETTE_FOOT_H - 2.0 * PALETTE_PAD + PALETTE_GAP
+    let fit = (std.num.max(room, 0.0) / (PALETTE_ROW_H + PALETTE_GAP)).to_u64()
+    std.num.clamp(fit, 1, PALETTE_SHOWN)
+}
+
 priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
     let l = s.look
     let look = over(mut v)
@@ -159,6 +170,7 @@ priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
         let hint = match list { .Files => "Go to file", .Commands => "Run a command", .Line => "Go to line", .Remotes => "Publish to remote" }
         let symbol = match list { .Files => "magnifyingglass", .Commands => "command", .Line => "number", .Remotes => "icloud.and.arrow.up" }
         let wide = std.num.min(w - 40.0, PALETTE_W)
+        let shown = palette_shown(v.vp().h)
         let card = v.style(ui.Style {
             overlay: true, blocks_input: false, frost: 1.0
             bg: .Some(ui.Color.with_alpha(l.raised, if vena.MAC { 0.86 } else { 1.0 }))
@@ -175,29 +187,36 @@ priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
                     pad: ui.Insets.xy(0.0, 0.0)
                 })
                 if list is .Remotes { v.text("title", hint, words(mut v, l.ink, 15.0, ui.FACE_MEDIUM)) }
-                else { v.field("query", hint, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PALETTE_H - 2.0), style: fs }, { move t => Msg.Query(move t) }) }
+                else {
+                    v.field("query", hint, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PALETTE_H - 2.0), style: fs }, { move t => Msg.Query(move t) })
+                    if list is .Files || list is .Commands {
+                        v.on_key(.Up, ui.Mods {}, .Mark(false))
+                        v.on_key(.Down, ui.Mods {}, .Mark(true))
+                    }
+                }
             }
             if list is .Line {
-                v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+                v.rect("edge", ui.Box { h: .Fixed(PALETTE_RULE_H), style: v.style(ui.Style { bg: .Some(l.edge) }) })
                 v.row("tip", ui.Box { h: .Fixed(34.0), align: .Center, style: edge }) { mut v =>
                     v.text("tip", "Type a line number, or line:column", words(mut v, l.quiet, 11.5, ui.FACE_REGULAR))
                 }
                 return
             }
-            v.rect("edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+            v.rect("edge", ui.Box { h: .Fixed(PALETTE_RULE_H), style: v.style(ui.Style { bg: .Some(l.edge) }) })
             let n = s.choices()
             let names = s.commands()
-            let pad = v.style(ui.Style { pad: ui.Insets.all(6.0) })
-            v.col("results", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: pad }) { mut v =>
+            let pad = v.style(ui.Style { pad: ui.Insets.all(PALETTE_PAD) })
+            v.col("results", ui.Box { w: .Fill, h: .Hug, gap: PALETTE_GAP, style: pad }) { mut v =>
                 if n == 0 {
                     palette_empty(mut v, l, list is .Files && !s.index.done)
                     return
                 }
-                let first = if n <= PALETTE_SHOWN { 0 } else { std.num.min(std.num.max(s.mark, 5) - 5, n - PALETTE_SHOWN) }
-                for i in first..std.num.min(first + PALETTE_SHOWN, n) { palette_row(s, mut v, list, i, names) }
+                let anchor = shown / 2
+                let first = if n <= shown { 0 } else { std.num.min(std.num.max(s.mark, anchor) - anchor, n - shown) }
+                for i in first..std.num.min(first + shown, n) { palette_row(s, mut v, list, i, names) }
             }
-            v.rect("footline", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.edge) }) })
-            v.row("foot", ui.Box { h: .Fixed(30.0), align: .Center, style: edge }) { mut v =>
+            v.rect("footline", ui.Box { h: .Fixed(PALETTE_RULE_H), style: v.style(ui.Style { bg: .Some(l.edge) }) })
+            v.row("foot", ui.Box { h: .Fixed(PALETTE_FOOT_H), align: .Center, style: edge }) { mut v =>
                 v.text("hint", "↑↓ Move    ↵ Open    esc Close", words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
                 v.space()
                 if n > 0 { palette_count(mut v, l, n, s.mark) }

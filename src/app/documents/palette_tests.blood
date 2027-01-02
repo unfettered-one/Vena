@@ -1,0 +1,243 @@
+/// Tests for the palettes (go to file, all commands): how they open, move, take a pick, and close.
+namespace vena.app
+
+fn pal_row_id(i: u64) -> ui.Id { ui.key("root").child("list").child("card").child("results").index(i) }
+
+fn pal_card_id() -> ui.Id { ui.key("root").child("list").child("card") }
+
+fn pal_center(t: Stage, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = t.scene.rect_of(id) else { assert false; return (0.0, 0.0) }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn pal_inside(t: Stage, id: ui.Id) -> bool {
+    let .Some(card) = t.scene.rect_of(pal_card_id()) else { return false }
+    let .Some(r) = t.scene.rect_of(id) else { return false }
+    r.y >= card.y && r.y + r.h <= card.y + card.h
+}
+
+/// The palette is shut, and the focus is back on the control it came from.
+fn pal_closed(t: Stage, back: ui.Id) -> bool {
+    t.app.list is .None && t.scene.focused() == back && t.scene.rect_of(pal_card_id()).is_none()
+}
+
+/// The row is drawn inside the card, the card and footer are inside the window, and the row is inside the window.
+fn pal_on_screen(t: Stage, id: ui.Id) -> bool {
+    let .Some(card) = t.scene.rect_of(pal_card_id()) else { return false }
+    let .Some(r) = t.scene.rect_of(id) else { return false }
+    let .Some(foot) = t.scene.rect_of(pal_card_id().child("foot")) else { return false }
+    card.y >= 0.0 && card.y + card.h <= t.app.win.h && card.x >= 0.0 && card.x + card.w <= t.app.win.w
+        && pal_inside(t, id) && pal_inside(t, pal_card_id().child("foot")) && r.y >= 0.0 && r.y + r.h <= t.app.win.h
+        && foot.y + foot.h <= card.y + card.h
+}
+
+test "both palettes open from the keyboard, with the input focused" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p')
+        assert t.app.list == .Some(.Files) && t.scene.focused() == query_id() && t.scene.rect_of(pal_card_id()).is_some()
+        t.press(.Escape)
+        assert t.app.list is .None
+        t.letter('p', CMD_SHIFT)
+        assert t.app.list == .Some(.Commands) && t.scene.focused() == query_id() && t.scene.rect_of(pal_card_id()).is_some()
+        assert t.app.choices() == COMMANDS.len()
+    }
+}
+
+test "arrow keys move the selection in the file palette while its input has the focus, and wrap round" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p')
+        t.write("txt")
+        assert t.scene.focused() == query_id() && t.app.choices() >= 2
+        t.press(.Down)
+        assert t.app.mark == 1 && t.app.list == .Some(.Files)
+        t.press(.Up)
+        t.press(.Up)
+        assert t.app.mark == t.app.choices() - 1
+    }
+}
+
+test "arrow keys move the selection in the command palette" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p', CMD_SHIFT)
+        t.press(.Down)
+        t.press(.Down)
+        t.press(.Up)
+        assert t.app.mark == 1 && t.app.list == .Some(.Commands)
+    }
+}
+
+test "Enter opens the selected file, and hovering another row does not change it" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p')
+        t.write("txt")
+        assert t.app.choices() >= 2
+        let want = vena.join("/work", t.app.found[1])
+        t.press(.Down)
+        let (x, y) = pal_center(t, pal_row_id(0))
+        t.event(.Move { x, y })
+        assert t.app.mark == 1
+        t.press(.Enter)
+        assert t.app.list is .None && t.doc().path == want && t.scene.focused() == code_id()
+    }
+}
+
+test "Enter runs the selected command, and hovering another row does not change it" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.edit("/work/zed.txt")
+        t.letter('p', CMD_SHIFT)
+        t.write("tab")
+        assert t.app.choices() >= 2 && COMMANDS[t.app.commands()[1]].0 is .CloseTab
+        t.press(.Down)
+        let (x, y) = pal_center(t, pal_row_id(0))
+        t.event(.Move { x, y })
+        t.press(.Enter)
+        assert t.app.list is .None && t.app.docs.len() == 1 && t.doc().path == "/work/plan.txt"
+    }
+}
+
+test "Enter on an empty list keeps the palette open, in both palettes" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p')
+        t.write("zzqx")
+        assert t.app.choices() == 0
+        t.press(.Enter)
+        assert t.app.list == .Some(.Files) && t.app.docs.len() == 1 && t.doc().path == "/work/plan.txt"
+        t.press(.Escape)
+        t.letter('p', CMD_SHIFT)
+        t.write("zzqx")
+        assert t.app.choices() == 0
+        t.press(.Enter)
+        assert t.app.list == .Some(.Commands) && t.app.docs.len() == 1 && t.scene.focused() == query_id()
+    }
+}
+
+test "a click on a row opens that row, not the selected one" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p')
+        t.write("txt")
+        assert t.app.choices() >= 2
+        let want = vena.join("/work", t.app.found[1])
+        let (x, y) = pal_center(t, pal_row_id(1))
+        t.click(x, y)
+        assert t.app.list is .None && t.doc().path == want
+    }
+}
+
+test "Esc closes the file palette and gives the focus back to the sidebar" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.event(.Focus { id: rows_id() })
+        t.letter('p')
+        t.press(.Escape)
+        assert pal_closed(t, rows_id())
+    }
+}
+
+test "Esc closes the command palette and gives the focus back to the editor" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p', CMD_SHIFT)
+        t.press(.Escape)
+        assert pal_closed(t, code_id())
+    }
+}
+
+test "Esc closes the palette and gives the focus back to the terminal" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('j')
+        assert t.scene.focused() == term_id()
+        t.letter('p')
+        t.press(.Escape)
+        assert pal_closed(t, term_id())
+    }
+}
+
+test "a click on the backdrop closes the palette the same way, and gives the focus back" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.event(.Focus { id: rows_id() })
+        t.letter('p')
+        t.click(10.0, 10.0)
+        assert pal_closed(t, rows_id())
+    }
+}
+
+test "switching from the file palette to the command palette keeps the focus from before" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.event(.Focus { id: rows_id() })
+        t.letter('p')
+        t.letter('p', CMD_SHIFT)
+        assert t.app.list == .Some(.Commands)
+        t.press(.Escape)
+        assert pal_closed(t, rows_id())
+    }
+}
+
+test "the command palette keeps the selected row in view past the tenth" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p', CMD_SHIFT)
+        for _ in 0..12 { t.press(.Down) }
+        assert t.app.mark == 12 && pal_inside(t, pal_row_id(12)) && t.scene.rect_of(pal_row_id(0)).is_none()
+        t.press(.Up)
+        for _ in 0..12 { t.press(.Up) }
+        assert t.app.mark == COMMANDS.len() - 1 && pal_inside(t, pal_row_id(COMMANDS.len() - 1)) && t.scene.rect_of(pal_row_id(0)).is_none()
+    }
+}
+
+test "at 720x420 the selected command is on screen, and the card and footer fit, including after Up wraps" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open_sized(720.0, 420.0)?
+        t.edit("/work/plan.txt")
+        t.letter('p', CMD_SHIFT)
+        assert pal_on_screen(t, pal_row_id(0))
+        for _ in 0..12 { t.press(.Down) }
+        assert t.app.mark == 12 && pal_on_screen(t, pal_row_id(12))
+        for _ in 0..12 { t.press(.Up) }
+        assert t.app.mark == 0 && pal_on_screen(t, pal_row_id(0))
+        t.press(.Up)
+        assert t.app.mark == COMMANDS.len() - 1 && pal_on_screen(t, pal_row_id(COMMANDS.len() - 1))
+    }
+}
+
+test "closing the last clean tab from the palette leaves the welcome Go to File focused, and it reopens the file palette" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.letter('p', CMD_SHIFT)
+        t.write("close tab")
+        assert t.app.choices() == 1
+        assert COMMANDS[t.app.commands()[0]].0 is .CloseTab
+        t.press(.Enter)
+        assert t.app.list is .None
+        assert t.app.docs.is_empty()
+        let go = code_id().child("go")
+        assert t.scene.focused() == go
+        t.press(.Enter)
+        assert t.app.list == .Some(.Files) && t.scene.focused() == query_id()
+        t.press(.Escape)
+        assert t.app.list is .None && t.scene.focused() == go
+    }
+}

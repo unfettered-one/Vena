@@ -206,9 +206,14 @@ fn App.go_on(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
             s.at = 0
             s.open_folder(path)
         }
-        .App => { s.keep = true; cmds.quit() }
+        .App => { s.keep = true; cmds.quit(); return }
     }
-    if !s.docs.is_empty() { cmds.focus(code_id()) }
+    cmds.focus(if s.docs.is_empty() { s.welcome_focus() } else { code_id() })
+}
+
+/// The control the focus goes to on the welcome page: Go to File with a folder open, else Open Folder.
+pub fn App.welcome_focus(s: App) -> ui.Id {
+    if s.folder.is_empty() { code_id().child("acts").child("folder") } else { code_id().child("go") }
 }
 
 fn App.part(mut s: App, move leave: Leave, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {

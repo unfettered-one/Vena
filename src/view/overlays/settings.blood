@@ -14,9 +14,10 @@ fn settings_panel(s: App, mut v: ui.View<Msg>, width: f32) {
         v.col("sheet", ui.Box { gap: 14.0, pad: ui.Insets.all(22.0), ..box }) { mut v =>
             v.describe_dialog()
             v.text("title", "Settings", words(mut v, l.ink, 17.0, ui.FACE_SEMIBOLD))
-            v.text("section", "Editor", words(mut v, l.quiet, 11.5, ui.FACE_SEMIBOLD))
+            v.text("section", "General", words(mut v, l.quiet, 11.5, ui.FACE_SEMIBOLD))
             let on = s.preferences.editor.auto_save
             setting_row(mut v, l, "auto", "Auto Save", "Saves one second after you stop editing.", on, .SettingsAutoSave(!on))
+            theme_row(mut v, l, s.preferences.theme)
             if !s.settings_error.is_empty() {
                 let parts = s.settings_error.split(". ")
                 for i in 0..parts.len() {
@@ -42,6 +43,33 @@ priv fn setting_row(mut v: ui.View<Msg>, l: Look, key: str, title: str, help: st
         }
         switch(mut v, l, "$title, ${if on { "on" } else { "off" }}", on, move msg)
     }
+}
+
+/// The Theme choice, System, Light or Dark, in that order. The chosen one has a checkmark and a fill, and is announced as checked.
+priv fn theme_row(mut v: ui.View<Msg>, l: Look, current: vena.ThemePreference) {
+    v.col("theme", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.text_box("title", "Theme", .Fill, .Fixed(18.0), words(mut v, l.ink, 13.5, ui.FACE_MEDIUM))
+            v.text_box("help", "Choose how Vena looks.", .Fill, .Fixed(16.0), words(mut v, l.quiet, 12.0, ui.FACE_REGULAR))
+        }
+        v.row("choices", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+            theme_choice(mut v, l, "system", "System", current is .System, .SettingsTheme(.System))
+            theme_choice(mut v, l, "light", "Light", current is .Light, .SettingsTheme(.Light))
+            theme_choice(mut v, l, "dark", "Dark", current is .Dark, .SettingsTheme(.Dark))
+        }
+    }
+}
+
+/// One theme button. Its label gets a checkmark when chosen, so the state reads without colour, and it is announced as checked.
+priv fn theme_choice(mut v: ui.View<Msg>, l: Look, key: str, name: str, on: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        font: ui.Font { align: .Center, ..app_font(12.0, ui.FACE_MEDIUM) }, color: .Some(if on { accent_ink(l.accent) } else { l.soft })
+        bg: .Some(if on { l.accent } else { l.chrome }), hover_bg: .Some(if on { l.accent } else { l.lit }), pressed_bg: .Some(if on { l.accent } else { l.lit })
+        border: .Some(l.edge), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(10.0, 4.0), focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, if on { "✓ $name" } else { name }, .Fixed(96.0), .Fixed(28.0), style, move msg)
+    v.describe_radio(on)
+    v.describe(0u8, name)
 }
 
 /// An On/Off switch. Its label says the state, so it reads the same without colour.

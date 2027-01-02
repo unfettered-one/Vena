@@ -3,8 +3,18 @@ namespace vena
 @derive(std.Json, Copy)
 pub struct EditorPreferences { pub auto_save: bool = false }
 
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum ThemePreference { System, Light, Dark }
+
 @derive(std.Json, Copy)
-pub struct Preferences { pub editor: EditorPreferences = EditorPreferences {} }
+pub struct Preferences {
+    pub editor: EditorPreferences = EditorPreferences {}
+    pub theme: ThemePreference = .System
+}
+
+@derive(std.Json, Copy)
+priv struct EditorOnly { editor: EditorPreferences = EditorPreferences {} }
 
 /// Where preferences live: `preferences.json` in the Vena configuration folder.
 pub fn preferences_path() -> str needs { std.sys.Env } {
@@ -15,12 +25,16 @@ priv fn preferences_path_for(os: std.os.Os) -> str needs { std.sys.Env } {
     config_path_for(os, "preferences.json")
 }
 
-/// Reads preferences. A missing, unreadable or malformed file gives the defaults.
+/// Reads preferences. A missing, unreadable or malformed file gives the defaults. A missing or invalid theme is
+/// System and leaves the other settings as they are.
 pub fn Preferences.load(path: str) -> Preferences needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } | std.Malformed { .. } => return Preferences {}
     }
-    std.json.decode<Preferences>(text) catch { std.json.Bad { .. } => Preferences {} }
+    let whole = try std.json.decode<Preferences>(text)
+    if whole is .Ok(p) { return p }
+    let editor = std.json.decode<EditorOnly>(text) catch { std.json.Bad { .. } => return Preferences {} }
+    Preferences { editor: editor.editor }
 }
 
 /// Writes preferences atomically, creating parent folders. Returns false when the write fails.

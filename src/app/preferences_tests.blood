@@ -42,3 +42,61 @@ test "a failed save outside the Settings panel shows a note" {
         assert !s.note.is_empty()
     }
 }
+
+test "the theme without a preferences file only changes the window" {
+    provide { std.sys.MemFs } {
+        let s = App {}
+        assert s.preferences.theme == .System
+        assert s.set_theme(.Dark)
+        assert s.preferences.theme == .Dark
+        assert !std.sys.Fs.exists("preferences.json")?
+    }
+}
+
+test "the theme is written to the preferences file and round trips" {
+    provide { std.sys.MemFs } {
+        let s = App { preferences_file: "config/preferences.json" }
+        for mode in [vena.ThemePreference.Light, .Dark, .System] {
+            s.change_theme(mode)
+            assert s.preferences.theme == mode
+            assert vena.Preferences.load("config/preferences.json").theme == mode
+        }
+    }
+}
+
+test "Auto Save and the theme keep each other when either one changes" {
+    provide { std.sys.MemFs } {
+        let s = App { preferences_file: "config/preferences.json" }
+        assert s.set_auto_save(true)
+        assert s.set_theme(.Dark)
+        assert s.preferences.editor.auto_save
+        assert vena.Preferences.load("config/preferences.json").editor.auto_save
+        assert vena.Preferences.load("config/preferences.json").theme == .Dark
+        assert s.set_auto_save(false)
+        assert s.preferences.theme == .Dark
+        assert vena.Preferences.load("config/preferences.json").theme == .Dark
+        assert s.set_theme(.Light)
+        assert !vena.Preferences.load("config/preferences.json").editor.auto_save
+        assert vena.Preferences.load("config/preferences.json").theme == .Light
+    }
+}
+
+test "a failed theme save keeps the old theme and reports it in the Settings panel" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("blocked", "not a folder")?
+        let s = App { preferences_file: "blocked/preferences.json", settings_on: true, preferences: vena.Preferences { theme: .Light } }
+        s.change_theme(.Dark)
+        assert s.preferences.theme == .Light
+        assert !s.settings_error.is_empty()
+        assert s.note.is_empty()
+    }
+}
+
+test "a successful theme save clears the Settings error" {
+    provide { std.sys.MemFs } {
+        let s = App { preferences_file: "config/preferences.json", settings_on: true, settings_error: "old" }
+        s.change_theme(.Dark)
+        assert s.preferences.theme == .Dark
+        assert s.settings_error.is_empty()
+    }
+}

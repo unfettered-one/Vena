@@ -22,3 +22,23 @@ pub fn App.change_auto_save(mut s: App, on: bool) needs { std.sys.Fs } {
     if s.settings_on { s.settings_error = "Auto Save couldn't be saved. Check that the preferences folder is writable." }
     else { s.say("Auto Save couldn't be saved") }
 }
+
+/// Chooses the theme, and saves it the same way as Auto Save. Other settings are kept, and a failed write keeps the old theme.
+pub fn App.set_theme(mut s: App, mode: vena.ThemePreference) -> bool needs { std.sys.Fs } {
+    if s.preferences.theme == mode { return true }
+    let next = s.preferences
+    next.theme = mode
+    if !s.preferences_file.is_empty() && !vena.Preferences.store(next, s.preferences_file) { return false }
+    s.preferences = next
+    true
+}
+
+/// Applies a change to the theme. A failure shows in the Settings panel while it is open, and otherwise as a note.
+pub fn App.change_theme(mut s: App, mode: vena.ThemePreference) needs { std.sys.Fs } {
+    if s.set_theme(mode) {
+        s.settings_error = ""
+        return
+    }
+    if s.settings_on { s.settings_error = "Theme couldn't be saved. Check that the preferences folder is writable." }
+    else { s.say("Theme couldn't be saved") }
+}
