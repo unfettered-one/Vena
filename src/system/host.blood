@@ -6,6 +6,16 @@ pub extern service MacHost {
     fn picked() -> i32 = "vena_mac_picked"
     fn look() -> u32 = "vena_mac_look"
     fn trash(path: [u8], mut out: [u8]) -> u64 = "vena_mac_trash"
+    fn resource_dir(mut out: [u8]) -> u64 = "vena_mac_resource_dir"
+}
+
+/// The bundle's Resources folder, where the app ships its fonts. `.None` off a Mac, or outside a bundle.
+pub fn resource_dir() -> Option<str> needs { MacHost } {
+    let out: Vec<u8> = std.Vec.filled(4096, 0u8)
+    let n = MacHost.resource_dir(mut out)
+    if n == 0 { return .None }
+    let dir: Option<str> = try std.text.from_utf8_slice(out[0..n])
+    dir
 }
 
 /// Moves a file or folder to the Trash, and says where it is now so that it can come back.

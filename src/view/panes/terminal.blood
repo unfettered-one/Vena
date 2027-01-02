@@ -4,7 +4,9 @@ namespace vena.app
 priv fn dock(s: App, mut v: ui.View<Msg>, lay: Lay) {
     v.col("dock", ui.Box { h: .Fixed(s.term_h), style: v.style(ui.Style { bg: .Some(s.look.back), clip_children: true }) }) { mut v =>
         let hot = s.term_hot
-        v.stack("edge", ui.Box { h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(if hot { s.look.accent } else { s.look.edge }) }) }) { mut _v => }
+        v.col("edge", ui.Box { h: .Fixed(5.0), style: v.style(ui.Style { bg: .Some(s.look.chrome) }) }) { mut v =>
+            v.rect("line", ui.Box { h: .Fixed(if hot { 2.0 } else { 1.0 }), style: v.style(ui.Style { bg: .Some(if hot { s.look.accent } else { s.look.edge }) }) })
+        }
         v.on_input({ move e => match e.kind {
             .Down { button: .Left, .. } => .Take
             .Move => if e.rect.y > 0.0 && e.y != 0.0 && (e.y < 0.0 || e.y > 5.0) { .Send(.Split(e.rect.y + e.y)) }
@@ -14,14 +16,14 @@ priv fn dock(s: App, mut v: ui.View<Msg>, lay: Lay) {
             .Leave => .Send(.TermHot(false)),
             _ => .Pass,
         } })
-        v.row("bar", ui.Box { h: .Fixed(DOCK_BAR_H - 1.0), gap: 2.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(DOCK_BAR_H - 1.0), gap: 2.0, align: .Center, style: v.style(ui.Style { bg: .Some(s.look.chrome), pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
             for i in 0..s.terms.len() {
                 let t = s.terms[i]
                 let on = i == s.term_at
-                v.row_ix(i, ui.Box { w: .Fixed(150.0), h: .Fixed(25.0), gap: 4.0, align: .Center, style: v.style(ui.Style { bg: .Some(if on { s.look.edge } else { ui.Color.clear() }), hover_bg: .Some(s.look.lit), radius: 5.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) }) { mut v =>
+                v.row_ix(i, ui.Box { w: .Fixed(150.0), h: .Fixed(25.0), gap: 4.0, align: .Center, style: v.style(ui.Style { bg: .Some(if on { s.look.raised } else { ui.Color.clear() }), hover_bg: .Some(if on { s.look.raised } else { s.look.lit }), radius: 6.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) }) { mut v =>
                     v.on_click(.Term(i))
                     v.text_box("name", if t.title.is_empty() { "Terminal ${t.id}" } else { t.title.clone() }, .Fill, .Fixed(16.0), words(mut v, if on { s.look.ink } else { s.look.quiet }, 12.0, ui.FACE_REGULAR))
-                    let shut = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(s.look.quiet), hover_bg: .Some(s.look.lit), radius: 4.0, font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), pad: ui.Insets.xy(0.0, 1.0) })
+                    let shut = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(s.look.quiet), hover_bg: .Some(s.look.lit), radius: 4.0, font: ui.Font { align: .Center, ..app_font(14.0, ui.FACE_REGULAR) }, pad: ui.Insets.xy(0.0, 1.0) })
                     v.button_box("close", "×", .Fixed(20.0), .Fixed(20.0), shut, .TermClose(i))
                 }
             }

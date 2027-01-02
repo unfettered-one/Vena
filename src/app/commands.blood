@@ -48,7 +48,12 @@ fn App.new_term(mut s: App, dir: str, mut cmds: ui.Cmds<Msg>) {
     let lay = s.lay(s.win)
     let id = s.next_term
     s.next_term += 1
-    s.terms.push(vena.Term.of(id, lay.main_w, s.term_h - DOCK_BAR_H, s.metrics, FONT))
+    let term = vena.Term.of(id, lay.main_w, s.term_h - DOCK_BAR_H, s.metrics, FONT)
+    term.pane.mono_face = APP_MONO
+    term.pane.bold_face = APP_BOLD
+    term.pane.italic_face = APP_MONO
+    term.pane.set_custom_theme(s.look.terminal(), if s.look.dark { .Dark } else { .Light })
+    s.terms.push(move term)
     s.fresh.push((id, dir.clone()))
     s.term_at = s.terms.len() - 1
     s.term_on = true

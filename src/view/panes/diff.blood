@@ -4,8 +4,8 @@ namespace vena.app
 priv fn diff_bg(l: Look, tone: vena.DiffTone, present: bool) -> ui.Color {
     if !present { return l.here }
     match tone {
-        .Removed => ui.Color.with_alpha(l.bad, 0.10),
-        .Added => ui.Color.with_alpha(l.good, 0.10),
+        .Removed => ui.Color.with_alpha(l.bad, 0.12),
+        .Added => ui.Color.with_alpha(l.good, 0.12),
         .Same => ui.Color.clear(),
     }
 }
@@ -14,7 +14,7 @@ priv fn diff_choice(mut v: ui.View<Msg>, l: Look, key: str, label: str, on: bool
     let st = v.style(ui.Style {
         bg: .Some(if on { l.edge } else { ui.Color.clear() }), hover_bg: .Some(l.lit)
         color: .Some(if on { l.ink } else { l.quiet })
-        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0)
+        font: app_font(11.5, ui.FACE_MEDIUM), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0)
     })
     v.button_styled(key, label, st, move msg)
 }
@@ -88,7 +88,7 @@ priv fn diff_side_row(mut v: ui.View<Msg>, l: Look, diff: vena.Diff, i: u64, p: 
             v.row("line", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.spacer("s", .Fixed(if diff.grip || hot { 2.5 } else { 3.0 }), .Fill)
                 let width = if diff.grip || hot { 2.0 } else { 1.0 }
-                v.rect("r", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(if diff.grip || hot { l.accent } else { l.edge }), radius: 1.0 }) })
+                v.rect("r", ui.Box { w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg: .Some(if diff.grip { l.accent } else { l.edge }), radius: 1.0 }) })
             }
             v.on_input({ move e => diff_div_input(e, diff.grip, hot) })
             v.on_drag({ ev: ui.DragEvent => match ev.kind {
@@ -204,7 +204,7 @@ priv fn diff_pane(s: App, mut v: ui.View<Msg>, d: Doc, p: vena.Pane) {
     let end = std.num.min(first + (body_h / vena.LINE_H).to_u64() + 2, count)
     v.stack("code", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: v.style(ui.Style { bg: .Some(l.back), clip_children: true }) }) { mut v =>
         v.col("pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.row("diffbar", ui.Box { h: .Fixed(vena.DIFF_HEAD_H), gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.raised), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
+            v.row("diffbar", ui.Box { h: .Fixed(vena.DIFF_HEAD_H), gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.chrome), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
                 v.text("old", diff.old_label, words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))
                 v.system_symbol("arrow", "arrow.right", 12.0, 8.0, 1u8, .Color { color: l.faint })
                 v.text("new", diff.new_label, words(mut v, l.quiet, 11.0, ui.FACE_REGULAR))

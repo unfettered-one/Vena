@@ -32,7 +32,7 @@ priv fn welcome(s: App, mut v: ui.View<Msg>, lay: Lay) {
 
 priv fn card(mut v: ui.View<Msg>, l: Look, symbol: str, c: Command) {
     let (name, keys) = named(c)
-    let look = v.style(ui.Style { bg: .Some(l.lit), hover_bg: .Some(l.edge), border: .Some(l.edge), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(14.0) })
+    let look = v.style(ui.Style { bg: .Some(l.chrome), hover_bg: .Some(l.raised), border: .Some(l.edge), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(14.0) })
     v.col(symbol, ui.Box { w: .Fixed(150.0), h: .Fixed(92.0), gap: 4.0, style: look }) { mut v =>
         v.on_click(.Do(c))
         v.system_symbol("s", symbol, 22.0, 17.0, 1u8, .Color { color: l.accent })

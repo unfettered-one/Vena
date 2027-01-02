@@ -21,10 +21,10 @@ priv fn place_hit(s: App, mut v: ui.View<Msg>, at: vena.Place) {
         location_line(mut v, s.look, at, "${d.code.text[a..b]}".trim().clone(), ui.FACE_MONO)
         return
     }
-    v.text_box("where", vena.inside(s.folder, at.path), .Fill, .Fixed(16.0), words(mut v, s.look.quiet, 11.5, ui.FACE_REGULAR))
+    v.text_box("where", vena.inside(s.folder, at.path), .Fill, .Fixed(16.0), words(mut v, s.look.soft, 11.5, ui.FACE_REGULAR))
 }
 
 priv fn location_line(mut v: ui.View<Msg>, l: Look, at: vena.Place, line: str, face: u8) {
-    v.text_box("where", "${vena.base(at.path)}:${at.row + 1}", .Fixed(96.0), .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_REGULAR))
+    v.text_box("where", "${vena.base(at.path)}:${at.row + 1}", .Fixed(96.0), .Fixed(16.0), words(mut v, l.soft, 11.5, ui.FACE_REGULAR))
     v.text_box("line", line, .Fill, .Fixed(16.0), words(mut v, l.soft, 11.5, face))
 }

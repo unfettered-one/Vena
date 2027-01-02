@@ -8,3 +8,7 @@ uint64_t vena_mac_trash(const uint8_t *path, uint64_t len, uint8_t *out, uint64_
     (void)path; (void)len; (void)out; (void)room;
     return 0;
 }
+uint64_t vena_mac_resource_dir(uint8_t *out, uint64_t room) {
+    (void)out; (void)room;
+    return 0;
+}

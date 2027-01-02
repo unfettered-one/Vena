@@ -3,62 +3,62 @@ namespace vena.app
 
 priv enum Face { Letters(str), Symbol(str) }
 
-/// The letters or symbol for a file name, and its colour.
+/// The letters or symbol for a file name, and its colour. The colours are muted so the names stay the loudest thing in a row.
 priv fn face_of(name: str) -> (Face, u32) {
     let low = std.text.ascii_lower_str(name)
     match low {
-        "dockerfile" | "compose.yaml" | "docker-compose.yml" => return (.Symbol("shippingbox.fill"), 0x2f8fe0)
-        "makefile" | "justfile" => return (.Symbol("hammer.fill"), 0xb0793c)
-        "license" | "license.md" | "third-party-notices.md" => return (.Symbol("checkmark.seal.fill"), 0xc9a227)
-        "package.json" | "cargo.toml" | "go.mod" | "package.blood" | "pyproject.toml" | "gemfile" | "pom.xml" => return (.Symbol("cube.fill"), 0x3fa66a)
+        "dockerfile" | "compose.yaml" | "docker-compose.yml" => return (.Symbol("shippingbox.fill"), 0x538dbe)
+        "makefile" | "justfile" => return (.Symbol("hammer.fill"), 0x997854)
+        "license" | "license.md" | "third-party-notices.md" => return (.Symbol("checkmark.seal.fill"), 0xae974d)
+        "package.json" | "cargo.toml" | "go.mod" | "package.blood" | "pyproject.toml" | "gemfile" | "pom.xml" => return (.Symbol("cube.fill"), 0x52906c)
         _ => {}
     }
-    if low.starts_with(".git") { return (.Symbol("arrow.triangle.branch"), 0xe0653a) }
-    if low.starts_with(".env") || low.ends_with(".lock") || low == "package-lock.json" { return (.Symbol("lock.fill"), 0x8a8f98) }
+    if low.starts_with(".git") { return (.Symbol("arrow.triangle.branch"), 0xb97056) }
+    if low.starts_with(".env") || low.ends_with(".lock") || low == "package-lock.json" { return (.Symbol("lock.fill"), 0x8d9095) }
     let end = std.path.extension(low) ?? ""
     match end {
-        "blood" => (.Symbol("drop.fill"), 0xe5383b)
-        "ts" | "mts" | "cts" => (.Letters("TS"), 0x3b82d6)
-        "js" | "mjs" | "cjs" => (.Letters("JS"), 0xd6a520)
-        "tsx" | "jsx" => (.Symbol("atom"), 0x2fb4d8)
-        "py" | "pyi" | "ipynb" => (.Letters("PY"), 0x4b8bbe)
-        "rs" => (.Letters("RS"), 0xd9703c)
-        "go" => (.Letters("GO"), 0x1fb2d6)
-        "c" | "h" => (.Letters("C"), 0x5b8fd9)
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" => (.Letters("C+"), 0x5b8fd9)
-        "m" | "mm" => (.Letters("M"), 0x5b8fd9)
-        "java" => (.Symbol("cup.and.saucer.fill"), 0xe0803a)
-        "cs" => (.Letters("C#"), 0x9a5fd0)
-        "swift" => (.Symbol("swift"), 0xf4683c)
-        "kt" | "kts" => (.Letters("KT"), 0xa06cf0)
-        "rb" => (.Symbol("diamond.fill"), 0xd6473c)
-        "php" => (.Letters("PH"), 0x7f86c4)
-        "lua" => (.Symbol("moon.fill"), 0x5a7de0)
-        "html" | "htm" | "xml" | "vue" | "svelte" => (.Symbol("chevron.left.forwardslash.chevron.right"), 0xe8693f)
-        "css" | "scss" | "less" => (.Symbol("number"), 0x4f8ff0)
-        "json" | "jsonc" => (.Symbol("curlybraces"), 0xd0a32c)
-        "yml" | "yaml" | "toml" | "ini" | "conf" | "cfg" => (.Symbol("gearshape.fill"), 0x8a8f98)
-        "md" | "mdx" => (.Symbol("text.alignleft"), 0x4d9de0)
-        "sh" | "zsh" | "bash" | "fish" | "ps1" | "bat" => (.Symbol("terminal.fill"), 0x5aa86a)
-        "sql" | "db" | "sqlite" => (.Symbol("cylinder.split.1x2.fill"), 0x5f9fc9)
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "icns" => (.Symbol("photo.fill"), 0xa06cd5)
-        "mp4" | "mov" | "webm" => (.Symbol("film.fill"), 0xc75fa5)
-        "mp3" | "wav" | "flac" => (.Symbol("music.note"), 0xe0527a)
-        "zip" | "gz" | "tar" | "7z" => (.Symbol("doc.zipper"), 0x9a8f78)
-        "pdf" => (.Symbol("doc.richtext.fill"), 0xd94a3f)
-        "ttf" | "otf" | "woff" | "woff2" => (.Symbol("textformat"), 0x8a8f98)
-        "csv" | "tsv" => (.Symbol("tablecells.fill"), 0x3fa66a)
-        _ => (.Symbol("doc.text"), 0x8a8f98)
+        "blood" => (.Symbol("drop.fill"), 0xb74f51)
+        "ts" | "mts" | "cts" => (.Letters("TS"), 0x5984b6)
+        "js" | "mjs" | "cjs" => (.Letters("JS"), 0xb79a4a)
+        "tsx" | "jsx" => (.Symbol("atom"), 0x57a7bd)
+        "py" | "pyi" | "ipynb" => (.Letters("PY"), 0x6389a8)
+        "rs" => (.Letters("RS"), 0xb67758)
+        "go" => (.Letters("GO"), 0x4ba3b9)
+        "c" | "h" => (.Letters("C"), 0x7392be)
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => (.Letters("C+"), 0x7392be)
+        "m" | "mm" => (.Letters("M"), 0x7392be)
+        "java" => (.Symbol("cup.and.saucer.fill"), 0xbd8359)
+        "cs" => (.Letters("C#"), 0x9976ba)
+        "swift" => (.Symbol("swift"), 0xc9755a)
+        "kt" | "kts" => (.Letters("KT"), 0xa485d4)
+        "rb" => (.Symbol("diamond.fill"), 0xae5952)
+        "php" => (.Letters("PH"), 0x898db3)
+        "lua" => (.Symbol("moon.fill"), 0x7186c1)
+        "html" | "htm" | "xml" | "vue" | "svelte" => (.Symbol("chevron.left.forwardslash.chevron.right"), 0xc1745b)
+        "css" | "scss" | "less" => (.Symbol("number"), 0x6d93ce)
+        "json" | "jsonc" => (.Symbol("curlybraces"), 0xb49952)
+        "yml" | "yaml" | "toml" | "ini" | "conf" | "cfg" => (.Symbol("gearshape.fill"), 0x8d9095)
+        "md" | "mdx" => (.Symbol("text.alignleft"), 0x6b9bc3)
+        "sh" | "zsh" | "bash" | "fish" | "ps1" | "bat" => (.Symbol("terminal.fill"), 0x679570)
+        "sql" | "db" | "sqlite" => (.Symbol("cylinder.split.1x2.fill"), 0x769cb5)
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "icns" => (.Symbol("photo.fill"), 0xa081c0)
+        "mp4" | "mov" | "webm" => (.Symbol("film.fill"), 0xb576a0)
+        "mp3" | "wav" | "flac" => (.Symbol("music.note"), 0xbf6a82)
+        "zip" | "gz" | "tar" | "7z" => (.Symbol("doc.zipper"), 0x948d80)
+        "pdf" => (.Symbol("doc.richtext.fill"), 0xb15c55)
+        "ttf" | "otf" | "woff" | "woff2" => (.Symbol("textformat"), 0x8d9095)
+        "csv" | "tsv" => (.Symbol("tablecells.fill"), 0x52906c)
+        _ => (.Symbol("doc.text"), 0x8d9095)
     }
 }
 
 fn icon_on(mut v: ui.View<Msg>, l: Look, name: str, lit: bool) {
     let (face, hue) = face_of(name)
-    let ink = if lit { ui.Color.from_rgb(0xffffff, 1.0) }
+    let ink = if lit { accent_ink(l.accent) }
         else if l.dark { ui.Color.mix_srgb(rgb(hue), rgb(0xffffff), 0.12) } else { ui.Color.mix_srgb(rgb(hue), rgb(0x000000), 0.12) }
     match face {
         .Symbol(s) => v.system_symbol("icon", s, 17.0, 12.0, 1u8, .Color { color: ink })
-        .Letters(t) => v.text_box("icon", t, .Fixed(17.0), .Fixed(13.0), v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(10.0, ui.FACE_BOLD, .Center), skip_text_measure: true }))
+        .Letters(t) => v.text_box("icon", t, .Fixed(17.0), .Fixed(13.0), v.style(ui.Style { color: .Some(ink), font: ui.Font { align: .Center, ..app_font(10.0, ui.FACE_BOLD) }, skip_text_measure: true }))
     }
 }
 

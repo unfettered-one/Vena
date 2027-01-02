@@ -6,12 +6,47 @@ priv const REST_MS: u64 = 1000
 /// A dialog of another program, and a shell on Windows, can't wake the window. It looks at them this often.
 priv const LOOK_MS: u64 = 15
 
+/// The weights of OpenMono, in slot order from APP_MONO.
+priv const WEIGHTS: [str; 4] = ["Regular", "Medium", "SemiBold", "Bold"]
+/// Installed mono families, tried in order when no OpenMono is installed.
+priv const MONO_FALLBACK: [str; 4] = ["Menlo", "Consolas", "DejaVu Sans Mono", "Courier New"]
+
+/// The Fonts folder the bundle ships. `.None` outside an app bundle.
+priv fn bundled_fonts() -> Option<str> needs { vena.MacHost } {
+    let .Some(resources) = vena.resource_dir() else { return .None }
+    .Some(std.path.join(resources, "Fonts"))
+}
+
+/// Points one mono slot at its weight: the bundle file, then the installed OpenMono, then the installed OpenMono Nerd, then a system mono.
+priv fn register_face(mut w: ui.Window, face: u8, weight: u8, folder: Option<str>) -> bool needs { ui.WindowHost } {
+    let name = WEIGHTS[weight.to_u64()]
+    if folder is .Some(dir) {
+        if w.font(face, std.path.join(dir, "OpenMono-${name}.ttf"), weight) { return true }
+    }
+    if w.font(face, "OpenMono-${name}", weight) { return true }
+    if w.font(face, "OpenMonoNerd-${name}", weight) { return true }
+    for family in MONO_FALLBACK {
+        if w.font(face, family, weight) { return true }
+    }
+    false
+}
+
+/// Registers the app's four mono faces before anything is measured. Regular turns off ligatures, so each glyph keeps its own cell.
+priv fn register_fonts(mut w: ui.Window) needs { ui.WindowHost, vena.MacHost } {
+    let folder = bundled_fonts()
+    for i in 0..WEIGHTS.len() {
+        let weight = i.to_u8()
+        let got = register_face(mut w, APP_MONO + weight, weight, folder)
+        if weight == 0u8 && got { let _ = w.font_features(APP_MONO, "-calt,-liga") }
+    }
+}
+
 priv fn measure(mut s: App, w: ui.Window) needs { ui.WindowHost } {
-    let ten = w.measure_text("MMMMMMMMMM", FONT, ui.FACE_MONO, "")
+    let ten = w.measure_text("MMMMMMMMMM", FONT, APP_MONO, "")
     if !(ten > 20.0) { return }
     s.cw = ten / 10.0
     s.metrics = ui.terminal.CellMetrics { cell_w: s.cw, ..s.metrics }
-    let .Some(f) = w.font_metrics(FONT, ui.FACE_MONO) else { return }
+    let .Some(f) = w.font_metrics(FONT, APP_MONO) else { return }
     s.metrics = ui.terminal.CellMetrics { cell_h: std.f32.round(f.line_h() * 1.15), ascent: f.ascent, descent: f.descent, ..s.metrics }
 }
 
@@ -106,7 +141,10 @@ pub fn main() -> u8 {
             if r.window(ui.app.MAIN) is .Some(info) { s.win = ui.Size { w: info.w, h: info.h } }
             if !started {
                 started = true
-                let _ = r.with_window(ui.app.MAIN, { mut w => measure(mut s, w) })
+                let _ = r.with_window(ui.app.MAIN, { mut w =>
+                    register_fonts(mut w)
+                    measure(mut s, w)
+                })
                 vena.MacHost.menus(std.bytes.of_str(menu_bar()))
                 r.invalidate(ui.app.MAIN)
             }

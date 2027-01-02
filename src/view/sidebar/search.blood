@@ -20,7 +20,7 @@ priv fn hit(s: App, mut v: ui.View<Msg>, i: u64) {
     let h = s.search.hits[i]
     pill(s, mut v, i, 0, false) { mut v =>
         icon(mut v, l, vena.base(h.file))
-        v.text_box("where", "${vena.base(h.file)}:${h.row + 1}", .Fixed(96.0), .Fixed(16.0), words(mut v, l.quiet, 11.5, ui.FACE_REGULAR))
+        v.text_box("where", "${vena.base(h.file)}:${h.row + 1}", .Fixed(96.0), .Fixed(16.0), words(mut v, l.soft, 11.5, ui.FACE_REGULAR))
         v.text_box("line", h.line.trim(), .Fill, .Fixed(16.0), words(mut v, l.soft, 11.5, ui.FACE_MONO))
     }
 }

@@ -5,13 +5,12 @@ priv const PALETTE_W: f32 = 640.0
 priv const PALETTE_H: f32 = 46.0
 priv const PALETTE_ROW_H: f32 = 34.0
 priv const PALETTE_SHOWN: u64 = 10
-priv const PALETTE_INK: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 
 /// A box over the window.
 priv fn sheet(mut v: ui.View<Msg>, l: Look, w: f32) -> ui.Box {
     let st = v.style(ui.Style {
-        bg: .Some(l.raised), border: .Some(l.edge), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(8.0)
-        shadow_blur: 30.0, shadow_dy: 12.0, shadow_alpha: 0.5, clip_children: true
+        bg: .Some(l.raised), border: .Some(l.edge), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(8.0)
+        shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.42, clip_children: true
     })
     ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, style: st }
 }
@@ -39,7 +38,7 @@ priv fn command_symbol(c: Command) -> str {
 }
 
 priv fn palette_count(mut v: ui.View<Msg>, l: Look, n: u64, at: u64) {
-    let font = ui.Font { tabular_digits: true, ..ui.Font.sized(11.0, ui.FACE_REGULAR) }
+    let font = ui.Font { tabular_digits: true, ..app_font(11.0, ui.FACE_REGULAR) }
     let st = v.style(ui.Style { color: .Some(l.quiet), font })
     v.text("n", "${at + 1} of $n", st)
 }
@@ -54,12 +53,13 @@ priv fn palette_empty(mut v: ui.View<Msg>, l: Look, reading: bool) {
 priv fn palette_row(s: App, mut v: ui.View<Msg>, list: List, i: u64, names: [u64]) {
     let l = s.look
     let on = i == s.mark
-    let ink = if on { PALETTE_INK } else { l.ink }
-    let quiet = if on { ui.Color.with_alpha(PALETTE_INK, 0.78) } else { l.quiet }
+    let sel = accent_ink(l.accent)
+    let ink = if on { sel } else { l.ink }
+    let quiet = if on { sel } else { l.quiet }
     let look = v.style(ui.Style {
         bg: .Some(if on { l.accent } else { ui.Color.clear() })
         hover_bg: .Some(if on { l.accent } else { l.lit })
-        radius: 7.0
+        radius: 8.0
         pad: ui.Insets.xy(10.0, 0.0)
     })
     v.row_ix(i, ui.Box { h: .Fixed(PALETTE_ROW_H), gap: 10.0, align: .Center, style: look }) { mut v =>
@@ -68,16 +68,16 @@ priv fn palette_row(s: App, mut v: ui.View<Msg>, list: List, i: u64, names: [u64
             let path = s.found[i]
             let base = vena.base(path)
             icon_on(mut v, l, base, on)
-            v.text_box("name", base, .Fill, .Fixed(17.0), words(mut v, ink, 13.0, ui.FACE_REGULAR))
+            v.text_box("name", base, .Fill, .Fixed(17.0), words(mut v, ink, 13.5, ui.FACE_MEDIUM))
             let folder = vena.dir(path)
             if !folder.is_empty() && folder != "." {
-                let where = v.style(ui.Style { color: .Some(quiet), font: ui.Font { align: .Right, ..ui.Font.sized(11.5, ui.FACE_REGULAR) } })
+                let where = v.style(ui.Style { color: .Some(quiet), font: ui.Font { align: .Right, ..app_font(11.5, ui.FACE_REGULAR) } })
                 v.text_box("dir", folder, .Fixed(220.0), .Fixed(17.0), where)
             }
         } else {
             let (c, name, keys) = COMMANDS[names[i]]
             v.system_symbol("icon", command_symbol(c), 17.0, 12.0, 1u8, .Color { color: quiet })
-            v.text_box("name", name, .Fill, .Fixed(17.0), words(mut v, ink, 13.0, ui.FACE_REGULAR))
+            v.text_box("name", name, .Fill, .Fixed(17.0), words(mut v, ink, 13.5, ui.FACE_MEDIUM))
             if !keys.is_empty() { v.text("keys", keys_text(keys), words(mut v, quiet, 11.5, ui.FACE_REGULAR)) }
         }
     }
@@ -96,14 +96,14 @@ priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
             overlay: true, blocks_input: false, frost: 1.0
             bg: .Some(ui.Color.with_alpha(l.raised, if vena.MAC { 0.86 } else { 1.0 }))
             border: .Some(l.edge), border_w: 1.0, radius: 12.0
-            shadow_blur: 38.0, shadow_dy: 14.0, shadow_alpha: 0.42, clip_children: true
+            shadow_blur: 32.0, shadow_dy: 12.0, shadow_alpha: 0.42, clip_children: true
         })
         v.col("card", ui.Box { w: .Fixed(wide), h: .Hug, gap: 0.0, style: card }) { mut v =>
             let edge = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
             v.row("search", ui.Box { h: .Fixed(PALETTE_H), gap: 9.0, align: .Center, style: edge }) { mut v =>
                 v.system_symbol("lead", symbol, 18.0, 13.5, 1u8, .Color { color: l.quiet })
                 let fs = v.style(ui.Style {
-                    font: ui.Font.sized(14.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear())
+                    font: app_font(15.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear())
                     color: .Some(if s.query.is_empty() { l.quiet } else { l.ink }), caret_ink: .Some(l.accent)
                     pad: ui.Insets.xy(0.0, 0.0)
                 })
@@ -138,6 +138,21 @@ priv fn chooser(s: App, mut v: ui.View<Msg>, list: List, w: f32) {
     }
 }
 
+priv fn dialog_button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: ui.kit.ButtonKind, move msg: Msg) {
+    let (bg, ink, hover) = match kind {
+        .Primary => (l.accent, accent_ink(l.accent), l.accent),
+        .Danger => (l.bad, accent_ink(l.bad), l.bad),
+        .Ghost => (ui.Color.clear(), l.soft, l.lit),
+        _ => (l.chrome, l.ink, l.here),
+    }
+    let style = v.style(ui.Style {
+        font: ui.Font { align: .Center, ..app_font(13.0, ui.FACE_MEDIUM) }, color: .Some(ink)
+        bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover), radius: 6.0
+        pad: ui.Insets.xy(12.0, 6.0), focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, label, .Hug, .Fixed(32.0), style, move msg)
+}
+
 priv fn question(s: App, mut v: ui.View<Msg>, leave: Leave, w: f32) {
     let look = over(mut v)
     v.col("ask", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
@@ -150,10 +165,10 @@ priv fn question(s: App, mut v: ui.View<Msg>, leave: Leave, w: f32) {
             v.text("title", title, words(mut v, s.look.ink, 15.0, ui.FACE_SEMIBOLD))
             v.text("text", "If you don't save, the changes are lost.", words(mut v, s.look.quiet, 12.5, ui.FACE_REGULAR))
             v.row("say", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                ui.kit.button(mut v, "drop", "Don't save", ui.kit.ButtonStyle { kind: .Ghost }, s.look.kit(), .Answer(.Drop))
+                dialog_button(mut v, s.look, "drop", "Don't save", .Ghost, .Answer(.Drop))
                 v.space()
-                ui.kit.button(mut v, "stay", "Cancel", ui.kit.ButtonStyle {}, s.look.kit(), .Answer(.Stay))
-                ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, s.look.kit(), .Answer(.Save))
+                dialog_button(mut v, s.look, "stay", "Cancel", .Secondary, .Answer(.Stay))
+                dialog_button(mut v, s.look, "save", "Save", .Primary, .Answer(.Save))
             }
         }
     }
@@ -176,8 +191,8 @@ priv fn discard_question(s: App, mut v: ui.View<Msg>, w: f32) {
             v.text("text", "This cannot be undone.", words(mut v, s.look.quiet, 12.5, ui.FACE_REGULAR))
             v.row("say", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.space()
-                ui.kit.button(mut v, "stay", "Cancel", ui.kit.ButtonStyle {}, s.look.kit(), .GitRevertNo)
-                ui.kit.button(mut v, "discard", "Discard", ui.kit.ButtonStyle { kind: .Danger }, s.look.kit(), .GitRevertYes)
+                dialog_button(mut v, s.look, "stay", "Cancel", .Secondary, .GitRevertNo)
+                dialog_button(mut v, s.look, "discard", "Discard", .Danger, .GitRevertYes)
             }
         }
     }
