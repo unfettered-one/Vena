@@ -44,6 +44,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, lay: Lay) {
             v.row("sift", ui.Box { h: .Fixed(SIFT_H), align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
                 v.field("text", "Filter files", s.files.sift, field_look(mut v, l, s.files.sift.is_empty()), { move t => Msg.Sift(move t) })
                 v.on_key(.Enter, ui.Mods {}, .SiftPick)
+                if s.keys_open() { v.on_key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FilterFocus) }
             }
         }
     }
@@ -86,6 +87,7 @@ priv fn rows(s: App, mut v: ui.View<Msg>, lay: Lay) {
     let (side, over, held) = (s.side, if s.side is .Source { s.git_over } else { s.files.over }, s.files.carry is .Some(_))
     let git_history = s.git_history.is_some()
     v.on_input({ move e => rows_input(move e, side, top, count, typed, over, held, git_history) })
+    if side is .Files && s.keys_open() { v.on_key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FilterFocus) }
 }
 
 priv fn rows_input(move e: ui.InputEvent, side: Side, top: f32, count: u64, typed: Option<u64>, over: Option<u64>, held: bool, git_history: bool) -> ui.Reply<Msg> {

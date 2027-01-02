@@ -114,16 +114,45 @@ test "the palette keeps its input inside one card" {
 test "⌘F in the file sidebar goes to the filter, and ⌘F in the code still finds in the file" {
     provide { std.sys.MemFs, std.sys.Process.Test } {
         let t = Stage.open()?
-        t.event(.Focus { id: rows_id() })
+        t.edit("/work/plan.txt")
+        t.click_row("/work/zed.txt")
         t.letter('f')
         assert t.scene.focused() == sift_id() && !t.app.find.on
         t.write("deep")
+        assert t.app.files.sift == "deep" && t.app.row_count() == 1
         t.write("")
         t.press(.Escape)
         assert !t.app.sifting() && t.scene.focused() == rows_id()
-        t.edit("/work/plan.txt")
+        t.click_row("/work/plan.txt")
+        let .Some(code) = t.scene.rect_of(code_id()) else { assert false; return }
+        t.click(code.x + code.w / 2.0, code.y + code.h / 2.0)
+        assert t.scene.focused() == code_id()
         t.letter('f')
         assert t.scene.focused() == find_id() && t.app.find.on
+        t.write("red")
+        assert t.doc().code.selection() == (0, 3)
+    }
+}
+
+test "⌘F while the file filter already has focus keeps what is typed in it, and the editor keeps its find" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.click_row("/work/plan.txt")
+        t.letter('f')
+        assert t.scene.focused() == sift_id() && !t.app.find.on
+        t.letter('f')
+        assert t.scene.focused() == sift_id() && !t.app.find.on && t.app.files.sift.is_empty()
+        t.write("deep")
+        t.letter('f')
+        assert t.scene.focused() == sift_id() && t.app.files.sift == "deep" && t.app.row_count() == 1 && !t.app.find.on
+        let .Some(code) = t.scene.rect_of(code_id()) else { assert false; return }
+        t.click(code.x + code.w / 2.0, code.y + code.h / 2.0)
+        assert t.scene.focused() == code_id() && t.app.files.sift == "deep"
+        t.letter('f')
+        assert t.scene.focused() == find_id() && t.app.find.on
+        t.write("red")
+        assert t.doc().code.selection() == (0, 3)
     }
 }
 
@@ -136,6 +165,31 @@ test "Enter in the file filter opens the first match and clears the filter" {
         assert t.app.row_count() == 1
         t.press(.Enter)
         assert t.doc().name == "deep.ts" && !t.app.sifting() && t.scene.focused() == code_id()
+    }
+}
+
+test "the menu's Find follows the keyboard: the filter from the tree, the find bar from the editor even after a hide and show" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let t = Stage.open()?
+        t.edit("/work/plan.txt")
+        t.click_row("/work/zed.txt")
+        let from_tree = t.app.find_msg(t.scene.focused())
+        assert from_tree is .FilterFocus
+        t.tell(move from_tree)
+        assert t.scene.focused() == sift_id() && !t.app.find.on
+        let again = t.app.find_msg(t.scene.focused())
+        assert again is .FilterFocus
+        t.tell(move again)
+        assert t.scene.focused() == sift_id() && !t.app.find.on
+        t.click_row("/work/zed.txt")
+        t.letter('b')
+        t.letter('b')
+        let .Some(code) = t.scene.rect_of(code_id()) else { assert false; return }
+        t.click(code.x + code.w / 2.0, code.y + code.h / 2.0)
+        let from_editor = t.app.find_msg(t.scene.focused())
+        assert from_editor is .Do(.Find)
+        t.tell(move from_editor)
+        assert t.scene.focused() == find_id() && t.app.find.on
     }
 }
 

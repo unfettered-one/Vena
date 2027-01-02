@@ -173,7 +173,8 @@ priv fn follow_mac(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, saves: vi
     if i >= 0 && i.to_u64() < COMMANDS.len() {
         let c = COMMANDS[i.to_u64()].0
         if command_writes(c) { s.auto_wait(saves, mut auto) }
-        let _ = r.send(mut s, ui.app.MAIN, .Do(c), { mut s, move m, mut cmds => s.update(move m, mut cmds) })
+        let msg: Msg = if c is .Find { s.find_msg(focus_now(mut r)) } else { .Do(c) }
+        let _ = r.send(mut s, ui.app.MAIN, move msg, { mut s, move m, mut cmds => s.update(move m, mut cmds) })
         r.invalidate(ui.app.MAIN)
     }
     let look = Look.resolve(s.preferences.theme, vena.MacHost.look())

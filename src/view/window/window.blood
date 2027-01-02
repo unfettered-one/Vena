@@ -31,7 +31,12 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
         if s.git_choice is .Some(choice) { git_choice_card(s, mut v, choice, size.w) }
         if s.settings_on { settings_panel(s, mut v, size.w) }
     }
-    if s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None && !s.git_sync_confirm && !s.git_abort_confirm && s.git_detail.is_none() && s.git_conflict.is_none() && s.git_choice.is_none() && !s.settings_on { shortcuts(s, mut v) }
+    if s.keys_open() { shortcuts(s, mut v) }
+}
+
+/// Whether the window's own keys answer: no box is open over it.
+pub fn App.keys_open(s: App) -> bool {
+    s.list is .None && s.leave is .None && s.menu is .None && s.git_confirm is .None && !s.git_sync_confirm && !s.git_abort_confirm && s.git_detail.is_none() && s.git_conflict.is_none() && s.git_choice.is_none() && !s.settings_on
 }
 
 /// The edge of the sidebar, which can be dragged.

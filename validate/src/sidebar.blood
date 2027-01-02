@@ -6,6 +6,7 @@ const SIDEBAR_MAIN: str = "namespace sidebar\n\npub fn main() -> u8 { 0 }\n"
 const SIDEBAR_OTHER: str = "namespace other\n\npub fn helper() -> u8 { 1 }\n"
 const SIDEBAR_MARK: str = "MARKER"
 const SIDEBAR_REPLACED: str = "REPLACED"
+const SIDEBAR_FILTER_MARK: str = "FILTERED"
 
 /// A project with two files whose names differ, so the filter can single one out.
 fn sidebar_fixture(p: Spot) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -57,6 +58,28 @@ fn sidebar_use(mut r: Report, p: Spot) needs { MacKeys, std.sys.Process, std.sys
     r.add("⌘F in the code finds and selects inside the open file",
         replaced.contains(SIDEBAR_REPLACED) && !replaced.contains("helper") && read(p.file) == SIDEBAR_MAIN,
         sidebar_fail(other_path, p.file))
+
+    // The filter already has the focus when ⌘F comes again, so "ma" and "in" make "main" and Enter opens main.blood.
+    // Only main.blood may change in this leg, so other.blood must still hold what it held before.
+    let before_other = read(other_path)
+    press(pid, KEY_E, CMD_SHIFT)
+    wait(500)
+    press(pid, KEY_F, CMD)
+    wait(500)
+    types(pid, "ma")
+    wait(500)
+    press(pid, KEY_F, CMD)
+    wait(500)
+    types(pid, "in")
+    wait(700)
+    press(pid, KEY_RETURN)
+    wait(700)
+    types(pid, SIDEBAR_FILTER_MARK)
+    wait(400)
+    press(pid, KEY_S, CMD)
+    wait(700)
+    r.add("⌘F with the filter focused keeps typing in the filter and only main.blood changes",
+        read(p.file).contains(SIDEBAR_FILTER_MARK) && read(other_path) == before_other, sidebar_fail(other_path, p.file))
 
     press(pid, KEY_Q, CMD)
     r.add("quitting the sidebar session", ends(mut c))

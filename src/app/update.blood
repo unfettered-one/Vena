@@ -154,6 +154,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .TreeLetter(t) => s.tree_letter(t)
         .Over(i) => s.files.over = i
         .Sift(t) => s.filter(t)
+        .FilterFocus => if s.side_on && s.side is .Files { cmds.focus(sift_id()) }
         .SiftPick => {
             if s.files.sifted.is_empty() { return }
             let path = vena.join(s.folder, s.files.sifted[0].clone())

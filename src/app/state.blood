@@ -91,6 +91,8 @@ pub enum Msg {
     Over(Option<u64>)
     Sift(str)
     SiftPick
+    /// Cmd+F with the file tree or its filter focused: the filter takes the focus.
+    FilterFocus
     Slide(f32)
     MenuMark(bool)
     MenuTake
